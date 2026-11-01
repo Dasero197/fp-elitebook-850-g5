@@ -3,6 +3,7 @@
 import importlib.util
 import io
 import tarfile
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -103,6 +104,63 @@ class PackagePublicationTests(unittest.TestCase):
             side_effect=[control_archive("./control"), fixture()],
         ):
             self.assertEqual(len(audit.audit_package(Path("fixture.deb"))), 4)
+
+
+class RpmPublicationTests(unittest.TestCase):
+    def setUp(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.package = directory / "fp840g5-native-0.1.0.fc45.x86_64.rpm"
+        self.package.write_bytes(b"rpm fixture")
+        self.scripts = ""
+        self.provides = "fp840g5-native = 0.1.0-1.fc45\nfp840g5-native(x86-64) = 0.1.0-1.fc45\n"
+        self.payload = fixture()
+
+    def check_output(self, command, **kwargs):
+        if command[0] == "rpm2archive":
+            self.assertEqual(kwargs["stdin"].name, str(self.package))
+            return self.payload
+        self.assertEqual(command[:3], ["rpm", "--query", "--package"])
+        return self.provides if "--provides" in command else self.scripts
+
+    def audit(self):
+        with patch.object(audit.subprocess, "check_output", side_effect=self.check_output):
+            return audit.audit_package(self.package)
+
+    def test_driver_only_rpm_accepted(self):
+        self.assertEqual(len(self.audit()), 4)
+
+    def test_rpm_scriptlets_and_triggers_rejected(self):
+        for scripts in (
+            "postinstall scriptlet (using /bin/sh):\nsystemctl restart fprintd\n",
+            "triggerin scriptlet (using /bin/sh) -- fprintd\n/bin/true\n",
+            "filetriggerin scriptlet (using /bin/sh) -- /usr/lib64\n/bin/true\n",
+        ):
+            self.scripts = scripts
+            with self.subTest(scripts=scripts), self.assertRaises(ValueError):
+                self.audit()
+
+    def test_rpm_must_not_provide_private_library_sonames(self):
+        self.provides += "libfprint-2.so.2()(64bit)\n"
+        with self.assertRaises(ValueError):
+            self.audit()
+
+    def test_rpm_payload_follows_the_same_rules(self):
+        for extra in (
+            {"./opt/fp-840g5/share/libfprint/validity/reset.bin": b"vendor"},
+            {"./usr/lib/.build-id/ab/cdef": b"link"},
+            {"./usr/share/licenses/fp840g5-native/LICENSE": b"license"},
+        ):
+            self.payload = fixture(extra)
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                self.audit()
+
+    def test_unknown_package_format_rejected(self):
+        with (
+            patch.object(audit.subprocess, "check_output") as check_output,
+            self.assertRaises(ValueError),
+        ):
+            audit.audit_package(self.package.with_suffix(".zip"))
+        check_output.assert_not_called()
 
 
 if __name__ == "__main__":

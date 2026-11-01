@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LGPL-2.1-or-later
 # Copyright (C) 2026 Saatvik Sharma
-"""Install or roll back the private driver on the validated Ubuntu/HP hardware."""
+"""Install or roll back the private driver on the validated HP hardware (Ubuntu or Fedora)."""
 
 import argparse
 import hashlib
@@ -19,9 +19,10 @@ ROOT = Path(__file__).resolve().parents[1]
 PREFIX = Path("/opt/fp-840g5")
 STATE = Path("/var/lib/fp-840g5")
 DROPINS = Path("/etc/systemd/system/fprintd.service.d")
+SERVICE_DEFAULTS = Path("/usr/lib/systemd/system/service.d")
 NAMES = ("90-fp840g5-native.conf", "91-fp840g5-preserve.conf")
-PAM = Path("/etc/pam.d/common-auth")
 VENDOR = ROOT / "build/stage/share/libfprint/validity"
+SELINUX = Path("/sys/fs/selinux/enforce")
 OTHER_READERS = {
     "138a:0090",
     "138a:0097",
@@ -33,29 +34,163 @@ OTHER_READERS = {
 }
 
 
-def run(*command, capture=False):
+def run(*command, capture=False, check=True):
     command = [str(part) for part in command]
     print("[command] " + shlex.join(command), flush=True)
     return subprocess.run(
-        command, check=True, text=True, stdout=subprocess.PIPE if capture else None
+        command, check=check, text=True, stdout=subprocess.PIPE if capture else None
+    )
+
+
+class Ubuntu:
+    """Ubuntu 26.04 amd64: dpkg and pam-auth-update's fprintd profile."""
+
+    release = ("ubuntu", "26.04")
+    architecture = "amd64"
+    suffix = ".deb"
+    pam_step = "Configure the standard Ubuntu fingerprint PAM profile"
+    pam = Path("/etc/pam.d/common-auth")
+
+    def package(self, version):
+        return ROOT / f"build/fp840g5-native_{version}_amd64.deb"
+
+    def host_architecture(self):
+        return run("dpkg", "--print-architecture", capture=True).stdout.strip()
+
+    def package_identity(self, package):
+        identity = run(
+            "dpkg-deb", "--field", package, "Package", "Architecture", capture=True
+        ).stdout
+        properties = dict(line.split(":", 1) for line in identity.splitlines() if ":" in line)
+        return properties.get("Package", "").strip(), properties.get("Architecture", "").strip()
+
+    def preflight(self, no_pam):
+        """pam-auth-update checks its own profile when it runs; nothing to refuse early."""
+
+    def install_package(self, package):
+        run("dpkg", "-i", package)
+
+    def pam_enabled(self):
+        return (
+            re.search(r"^auth\s+.*\bpam_fprintd[.]so\b", self.pam.read_text(), re.MULTILINE)
+            is not None
+        )
+
+    def backup_pam(self, directory):
+        state = {"pam_was_enabled": self.pam_enabled()}
+        shutil.copy2(self.pam, directory / "common-auth.before")
+        return state
+
+    def enable_pam(self):
+        run("env", "DEBIAN_FRONTEND=noninteractive", "pam-auth-update", "--enable", "fprintd")
+        if not self.pam_enabled():
+            raise ValueError(
+                "Ubuntu preserved locally modified PAM files; review with pam-auth-update"
+            )
+
+    def restore_pam(self, state):
+        if not state["pam_was_enabled"]:
+            run("env", "DEBIAN_FRONTEND=noninteractive", "pam-auth-update", "--disable", "fprintd")
+            if self.pam_enabled():
+                raise ValueError(
+                    "Service selection restored; locally modified PAM needs manual review. No --force used"
+                )
+
+
+class Fedora:
+    """Fedora 45 x86_64: rpm and authselect's with-fingerprint feature."""
+
+    release = ("fedora", "45")
+    architecture = "x86_64"
+    suffix = ".rpm"
+    pam_step = "Enable fingerprint authentication with authselect"
+    feature = "with-fingerprint"
+    # Accepted stock profiles; both offer with-fingerprint.
+    profiles = ("local", "sssd")
+    module = Path("/usr/lib64/security/pam_fprintd.so")
+    authselect_conf = Path("/etc/authselect/authselect.conf")
+
+    def package(self, version):
+        return ROOT / f"build/fp840g5-native-{version}.fc{self.release[1]}.x86_64.rpm"
+
+    def host_architecture(self):
+        return run("rpm", "--eval", "%{_arch}", capture=True).stdout.strip()
+
+    def package_identity(self, package):
+        query = ("rpm", "--query", "--package", "--queryformat", r"%{NAME} %{ARCH}\n")
+        return tuple(run(*query, package, capture=True).stdout.split())
+
+    def authselect(self):
+        """Return the active profile and features; refuse PAM not managed by authselect."""
+        current = run("authselect", "current", "--raw", capture=True, check=False)
+        if current.returncode != 0 or not current.stdout.split():
+            raise ValueError(
+                "authselect does not manage PAM on this system; this installer changes PAM only through authselect"
+            )
+        profile, *features = current.stdout.split()
+        if profile not in self.profiles:
+            raise ValueError(
+                f"Unvalidated authselect profile {profile}; expected {' or '.join(self.profiles)}"
+            )
+        if run("authselect", "check", check=False).returncode != 0:
+            raise ValueError(
+                "PAM files were modified outside authselect; review with authselect check"
+            )
+        return profile, features
+
+    def preflight(self, no_pam):
+        self.authselect()
+        if not no_pam and not self.module.is_file():
+            raise ValueError("pam_fprintd.so is missing; install fprintd-pam or use --no-pam")
+
+    def install_package(self, package):
+        # Local builds are unsigned and rpm requires signatures by default. The
+        # checksum sidecar was verified first, and rpm still verifies package digests.
+        run("rpm", "--upgrade", "--replacepkgs", "--nosignature", package)
+
+    def pam_enabled(self):
+        return self.feature in self.authselect()[1]
+
+    def backup_pam(self, directory):
+        profile, features = self.authselect()
+        shutil.copy2(self.authselect_conf, directory / "authselect.conf.before")
+        return {
+            "pam_was_enabled": self.feature in features,
+            "authselect": {"profile": profile, "features": features},
+        }
+
+    def enable_pam(self):
+        run("authselect", "enable-feature", self.feature)
+        if not self.pam_enabled():
+            raise ValueError(f"authselect did not enable {self.feature}; review authselect current")
+
+    def restore_pam(self, state):
+        # Only the feature this installer enables is reverted; other features stay as they are.
+        if not state["pam_was_enabled"]:
+            run("authselect", "disable-feature", self.feature)
+            if self.pam_enabled():
+                raise ValueError(
+                    f"Service selection restored; {self.feature} is still enabled and needs manual review. No --force used"
+                )
+
+
+def detect(os_release=Path("/etc/os-release")):
+    release = dict(
+        line.split("=", 1) for line in os_release.read_text().splitlines() if "=" in line
+    )
+    identity = (release.get("ID", "").strip('"'), release.get("VERSION_ID", "").strip('"'))
+    for distribution in (Ubuntu, Fedora):
+        if distribution.release == identity:
+            return distribution()
+    raise ValueError(
+        "This installer supports Ubuntu 26.04 and Fedora 45 only; other releases are unvalidated"
     )
 
 
 def platform_check(
-    os_release=Path("/etc/os-release"),
     product=Path("/sys/class/dmi/id/product_name"),
     usb_root=Path("/sys/bus/usb/devices"),
 ):
-    release = dict(
-        line.split("=", 1) for line in os_release.read_text().splitlines() if "=" in line
-    )
-    if (
-        release.get("ID", "").strip('"') != "ubuntu"
-        or release.get("VERSION_ID", "").strip('"') != "26.04"
-    ):
-        raise ValueError(
-            "This installer supports Ubuntu 26.04 only; other releases are unvalidated"
-        )
     if product.read_text().strip() != "HP EliteBook 840 G5":
         raise ValueError("This installer is restricted to HP EliteBook 840 G5")
     found = []
@@ -135,24 +270,74 @@ def vendor_check(directory=VENDOR):
         )
 
 
-def package_check(package):
+def package_check(distribution, package):
     from audit_package import audit_package, checksum_check
 
+    if package.suffix != distribution.suffix:
+        raise ValueError(f"This distribution installs a {distribution.suffix} package")
     package = package.resolve(strict=True)
     checksum_check(package)
-    identity = run("dpkg-deb", "--field", package, "Package", "Architecture", capture=True).stdout
-    properties = dict(line.split(":", 1) for line in identity.splitlines() if ":" in line)
-    if (
-        properties.get("Package", "").strip() != "fp840g5-native"
-        or properties.get("Architecture", "").strip() != "amd64"
-    ):
+    if distribution.package_identity(package) != ("fp840g5-native", distribution.architecture):
         raise ValueError("Unexpected package name or architecture")
     audit_package(package)
     return package
 
 
-def pam_enabled(path=PAM):
-    return re.search(r"^auth\s+.*\bpam_fprintd[.]so\b", path.read_text(), re.MULTILINE) is not None
+def selinux_paths():
+    """Installed paths and the SELinux types stock fprintd and systemd need for them.
+
+    The targeted policy already maps /opt/(.*/)?lib to lib_t and the rest of /opt
+    to usr_t, which every domain may read, so no local policy rule is required.
+    """
+    return [
+        (PREFIX / "lib/libfprint-2.so.2.0.0", "lib_t"),
+        (PREFIX / "lib/preserve-prints.so", "lib_t"),
+        (PREFIX / "share/fp840g5", "usr_t"),
+        (PREFIX / "share/libfprint/validity", "usr_t"),
+        *((DROPINS / name, "systemd_unit_file_t") for name in NAMES),
+    ]
+
+
+def selinux_type(context):
+    fields = context.split(":")
+    return fields[2] if len(fields) >= 4 else context
+
+
+def selinux_mismatch(path, actual, expected):
+    return ValueError(
+        f"SELinux labels {path} {actual}, not {expected}. Review the policy, e.g. "
+        f"sudo semanage fcontext -a -t {expected} '{path}(/.*)?', then rerun"
+    )
+
+
+def selinux_preflight():
+    """Refuse before any change when the loaded policy would mislabel the private files."""
+    if not SELINUX.exists():
+        return
+    for tool in ("matchpathcon", "restorecon"):
+        if shutil.which(tool) is None:
+            raise ValueError(
+                f"SELinux is enabled but {tool} is missing; install libselinux-utils and policycoreutils"
+            )
+    for path, expected in selinux_paths():
+        actual = selinux_type(run("matchpathcon", "-n", path, capture=True).stdout.strip())
+        if actual != expected:
+            raise selinux_mismatch(path, actual, expected)
+
+
+def relabel(*paths):
+    """Apply policy labels: shutil copies keep the source label (home directory, backups)."""
+    if not SELINUX.exists() or not paths:
+        return
+    run("restorecon", "-R", "-F", *paths)
+    for path, expected in selinux_paths():
+        if not path.exists():
+            continue
+        for item in [path, *path.rglob("*")] if path.is_dir() else [path]:
+            context = os.getxattr(item, "security.selinux", follow_symlinks=False)
+            actual = selinux_type(context.rstrip(b"\0").decode())
+            if actual != expected:
+                raise selinux_mismatch(item, actual, expected)
 
 
 def service_active():
@@ -188,11 +373,14 @@ def service_check():
         "/lib/systemd/system/fprintd.service",
     ):
         raise ValueError(
-            "Expected the standard Ubuntu fprintd unit; custom/masked units require manual review"
+            "Expected the standard distribution fprintd unit; custom/masked units require manual review"
         )
-    if run(
+    dropins = run(
         "systemctl", "show", "fprintd.service", "--property=DropInPaths", "--value", capture=True
-    ).stdout.strip():
+    ).stdout.split()
+    # Fedora's systemd ships drop-ins applying to every service (10-timeout-abort.conf);
+    # anything fprintd-specific or administrator-made needs review.
+    if any(Path(path).parent != SERVICE_DEFAULTS for path in dropins):
         raise ValueError(
             "Existing fprintd drop-ins require review. Roll back prior native integration before this initial-activation installer"
         )
@@ -223,18 +411,18 @@ def service_check():
             raise ValueError(f"{name} owns the reader; stop that stack before installing")
 
 
-def backup_config():
+def backup_config(distribution):
     if STATE.is_symlink() or (STATE.exists() and STATE.stat().st_uid != 0):
         raise ValueError("Unexpected installer state directory ownership")
     directory = STATE / "backups" / datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     directory.mkdir(parents=True, mode=0o700)
     directory.chmod(0o700)
     state = {
-        "pam_was_enabled": pam_enabled(),
+        "distribution": distribution.release[0],
+        **distribution.backup_pam(directory),
         "dropins": {},
         "created_by": "fp840g5-public-installer",
     }
-    shutil.copy2(PAM, directory / "common-auth.before")
     if DROPINS.is_symlink():
         raise ValueError("Unexpected symlink for the service drop-in directory")
     for name in NAMES:
@@ -249,10 +437,13 @@ def backup_config():
     return directory
 
 
-def restore_config(directory):
+def restore_config(distribution, directory):
     state = json.loads((directory / "state.json").read_text())
     if state.get("created_by") != "fp840g5-public-installer":
         raise ValueError("Backup was not made by this installer")
+    # Backups written before Fedora support were all made on Ubuntu.
+    if state.get("distribution", "ubuntu") != distribution.release[0]:
+        raise ValueError("Backup was made on another distribution; restore it manually")
     DROPINS.mkdir(parents=True, exist_ok=True)
     for name in NAMES:
         destination = DROPINS / name
@@ -261,12 +452,8 @@ def restore_config(directory):
         else:
             destination.unlink(missing_ok=True)
     try:
-        if not state["pam_was_enabled"]:
-            run("env", "DEBIAN_FRONTEND=noninteractive", "pam-auth-update", "--disable", "fprintd")
-            if pam_enabled():
-                raise ValueError(
-                    "Service selection restored; locally modified PAM needs manual review. No --force used"
-                )
+        relabel(*(DROPINS / name for name in NAMES if state["dropins"][name]))
+        distribution.restore_pam(state)
     finally:
         run("systemctl", "daemon-reload")
 
@@ -291,7 +478,7 @@ def loaded_library_check():
     )
 
 
-def install(package, no_pam):
+def install(distribution, package, no_pam):
     service_check()
     was_active = service_active()
     masked = False
@@ -312,9 +499,9 @@ def install(package, no_pam):
             flush=True,
         )
         print("[2/6] Save previous fprintd/PAM configuration", flush=True)
-        backup = backup_config()
+        backup = backup_config(distribution)
         print("[3/6] Install the driver-only local package and check stock-daemon ABI", flush=True)
-        run("dpkg", "-i", package)
+        distribution.install_package(package)
         run(
             "env",
             "-u",
@@ -345,19 +532,16 @@ def install(package, no_pam):
         for source, name in zip(("fprintd.conf", "preserve-existing.conf"), NAMES, strict=True):
             shutil.copy2(document / source, DROPINS / name)
             (DROPINS / name).chmod(0o644)
+        relabel(PREFIX, *(DROPINS / name for name in NAMES))
         run("systemctl", "unmask", "--runtime", "fprintd.service")
         masked = False
         run("systemctl", "daemon-reload")
         # Restart, not start: an instance activated meanwhile would keep the stock library.
         run("systemctl", "restart", "fprintd.service")
         loaded_library_check()
-        print("[5/6] Configure the standard Ubuntu fingerprint PAM profile", flush=True)
+        print(f"[5/6] {distribution.pam_step}", flush=True)
         if not no_pam:
-            run("env", "DEBIAN_FRONTEND=noninteractive", "pam-auth-update", "--enable", "fprintd")
-            if not pam_enabled():
-                raise ValueError(
-                    "Ubuntu preserved locally modified PAM files; review with pam-auth-update"
-                )
+            distribution.enable_pam()
         else:
             print("[skipped] PAM selection left as configured (--no-pam)", flush=True)
         print("[6/6] Check the normal daemon", flush=True)
@@ -367,7 +551,7 @@ def install(package, no_pam):
             "Driver installed. Enroll an unused finger through Settings or fprintd-enroll.",
             flush=True,
         )
-        print(f"Rollback: sudo python3 {ROOT / 'tools/install_ubuntu.py'} --rollback", flush=True)
+        print(f"Rollback: sudo python3 {ROOT / 'tools/install.py'} --rollback", flush=True)
     except BaseException:
         if changed and backup is not None:
             print("[recovery] Restore previous service/PAM selection", flush=True)
@@ -376,7 +560,7 @@ def install(package, no_pam):
                 ["systemctl", "mask", "--runtime", "--now", "fprintd.service"], check=False
             )
             try:
-                restore_config(backup)
+                restore_config(distribution, backup)
             except (ValueError, OSError, subprocess.CalledProcessError) as recovery:
                 print(f"[recovery error] {recovery}; backup retained at {backup}", file=sys.stderr)
         raise
@@ -390,7 +574,7 @@ def install(package, no_pam):
             run("systemctl", "restart" if was_active else "try-restart", "fprintd.service")
 
 
-def rollback():
+def rollback(distribution):
     directory = Path((STATE / "latest-backup").read_text().strip()).resolve(strict=True)
     if not directory.is_relative_to((STATE / "backups").resolve(strict=True)):
         raise ValueError("Unexpected rollback backup path")
@@ -399,7 +583,7 @@ def rollback():
     was_active = service_active()
     try:
         isolate_service()
-        restore_config(directory)
+        restore_config(distribution, directory)
     finally:
         run("systemctl", "unmask", "--runtime", "fprintd.service")
         run("systemctl", "daemon-reload")
@@ -414,7 +598,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     version = (ROOT / "VERSION").read_text().strip()
     parser.add_argument(
-        "--package", type=Path, default=ROOT / f"build/fp840g5-native_{version}_amd64.deb"
+        "--package", type=Path, help="Default: this distribution's locally built package in build/"
     )
     parser.add_argument(
         "--check",
@@ -435,13 +619,16 @@ def main():
             parser.error("--rollback cannot be combined with --check or --no-pam")
         if os.geteuid() != 0:
             parser.error("Rollback requires sudo")
-        rollback()
+        rollback(detect())
         return
+    distribution = detect()
     platform_check()
-    if run("dpkg", "--print-architecture", capture=True).stdout.strip() != "amd64":
-        parser.error("This validated target is amd64")
-    package = package_check(args.package)
+    if distribution.host_architecture() != distribution.architecture:
+        parser.error(f"This validated target is {distribution.architecture}")
+    package = package_check(distribution, args.package or distribution.package(version))
     vendor_check()
+    distribution.preflight(args.no_pam)
+    selinux_preflight()
     if args.check:
         print("[plan] Platform, package checksum and local vendor-data checks passed.", flush=True)
         print(
@@ -452,11 +639,16 @@ def main():
             "       install the private library/data, select it in fprintd, and enable PAM unless --no-pam.",
             flush=True,
         )
+        if SELINUX.exists():
+            print(
+                "[plan] SELinux is enabled: installed files are relabeled with restorecon and verified.",
+                flush=True,
+            )
         print("[plan] No system configuration or sensor state was changed.", flush=True)
         return
     if os.geteuid() != 0:
         parser.error("Install requires sudo; use --check without sudo to inspect the plan")
-    install(package, args.no_pam)
+    install(distribution, package, args.no_pam)
 
 
 if __name__ == "__main__":

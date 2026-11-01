@@ -55,10 +55,13 @@ records. Factory-empty provisioning and firmware upload remain unvalidated.
 
 ## Releases
 
-Build the driver-only Ubuntu package with `tools/build_ubuntu_package.py`, audit
-it with `tools/audit_package.py`, and create matching complete corresponding
-source with `tools/make_release.py`, which refuses a package whose checksum
-sidecar or build manifest (source commit, patch hash, VERSION) does not match.
+Build the driver-only Ubuntu package with `tools/build_ubuntu_package.py` and the
+Fedora RPM with `tools/build_fedora_package.py` (pinned containers:
+`Dockerfile.build`, `Dockerfile.fedora`), audit them with `tools/audit_package.py`,
+and create matching complete corresponding source with
+`tools/make_release.py --package <deb> --package <rpm>`, which refuses a package
+whose checksum sidecar or build manifest (source commit, patch hash, VERSION)
+does not match.
 Never upload the local vendor-data directory or a package containing it. Source
 and binary must be available together under the same release with licenses and
 checksums. See [licensing](docs/licensing.md).

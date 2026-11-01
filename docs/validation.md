@@ -71,11 +71,35 @@ the supplied deterministic synthetic image generator; captured upstream images
 and packets remain excluded. Its 20 offline Python tests passed; the five
 vendor-artifact tests were skipped because their private inputs were absent.
 
+## Fedora 45: build-tested, hardware-untested
+
+On 2026-11-02 the pinned `registry.fedoraproject.org/fedora:45` image (GCC 16.2,
+GLib 2.90, OpenSSL 4.0, rpm 6.1, Python 3.15, fprintd 1.94.5) built the pinned
+patched source from `Dockerfile.fedora`. All six native suites, four default
+guard checks and six policy checks passed, as did the 96-test offline Python
+suite with its vendor-artifact tests skipped. The driver-only RPM's four native suites and
+eager stock-fprintd ABI check passed; auditing confirmed no vendor data,
+scriptlets/triggers or shared-library provides, and installed files matched the
+build manifest.
+
+A systemd container from that image ran the installer with the reader probe and
+DMI/USB check replaced and synthetic data in place of HP's files. The real `rpm`,
+systemd and authselect steps ran: stock fprintd loaded the private library and
+guard through the two drop-ins, `with-fingerprint` was enabled, and rollback
+restored the stock library, the previous authselect features and the absence of
+drop-ins. Recovery after an injected failure restored the same state, and
+unmanaged PAM, a PAM file edited outside authselect and missing `fprintd-pam`
+were refused. Fedora's targeted policy, queried with `matchpathcon`, assigns the
+expected `lib_t`, `usr_t` and `systemd_unit_file_t` types, but SELinux was not
+enabled in the container: relabeling under an enforcing policy is unexercised.
+
 ## Untested paths
 
 Cold boot; suspend/resume; fresh-session login/keyring; GUI enrollment/deletion;
 multi-print identification; other devices/OS releases; factory-empty provisioning;
-firmware upload; fresh-system root activation with the generalized installer.
+firmware upload; fresh-system root activation with the generalized installer;
+anything on Fedora with the reader, including installation, authselect PAM,
+GNOME Fingerprint Login and SELinux enforcing.
 CLI enrollment and visible Settings are not reported as GUI enrollment testing.
 With one host-known print, fprintd's `any` request still uses verification;
 gallery identification needs at least two host-known prints.

@@ -129,11 +129,13 @@ class GitSourceTests(unittest.TestCase):
 
 
 class ReleasePackageTests(unittest.TestCase):
+    name = "fp840g5-native_0.1.0_amd64.deb"
+
     def setUp(self):
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.package = directory / "fp840g5-native_0.1.0_amd64.deb"
+        self.package = directory / self.name
         self.package.write_bytes(b"package fixture")
-        self.sidecar = self.package.with_suffix(".deb.sha256")
+        self.sidecar = self.package.with_name(self.package.name + ".sha256")
         self.sidecar.write_text(
             hashlib.sha256(b"package fixture").hexdigest() + "  " + self.package.name + "\n"
         )
@@ -143,7 +145,7 @@ class ReleasePackageTests(unittest.TestCase):
             "project_release": "0.1.0",
         }
 
-    def dpkg(self, manifest):
+    def tools(self, manifest):
         files = {
             "./opt/fp-840g5/lib/libfprint-2.so.2.0.0": b"ELF test fixture",
             "./opt/fp-840g5/lib/preserve-prints.so": b"ELF test fixture",
@@ -152,27 +154,32 @@ class ReleasePackageTests(unittest.TestCase):
         }
         if manifest is not None:
             files["./usr/share/doc/fp840g5-native/manifest.json"] = json.dumps(manifest).encode()
-        archives = {
-            "--ctrl-tarfile": tar({"./control": b"Package: fp840g5-native\n"}),
-            "--fsys-tarfile": tar(files),
-        }
-        return patch.object(
-            subprocess, "check_output", side_effect=lambda command: archives[command[1]]
-        )
+        payload = tar(files)
+
+        def check_output(command, **kwargs):
+            if command[0] == "dpkg-deb":
+                control = tar({"./control": b"Package: fp840g5-native\n"})
+                return {"--ctrl-tarfile": control, "--fsys-tarfile": payload}[command[1]]
+            if command[0] == "rpm2archive":
+                return payload
+            # rpm --query: no scriptlets, and only the package's own provides.
+            return "fp840g5-native = 0.1.0-1.fc45\n" if "--provides" in command else ""
+
+        return patch.object(subprocess, "check_output", side_effect=check_output)
 
     def check(self):
         release.release_check(self.package, "a" * 40, "b" * 64, "0.1.0")
 
     def test_package_built_from_release_inputs_accepted(self):
-        with self.dpkg(self.manifest):
+        with self.tools(self.manifest):
             self.check()
 
     def test_package_from_other_source_patch_or_version_rejected(self):
         for key in self.manifest:
             manifest = dict(self.manifest, **{key: "other"})
-            with self.subTest(key=key), self.dpkg(manifest), self.assertRaises(ValueError):
+            with self.subTest(key=key), self.tools(manifest), self.assertRaises(ValueError):
                 self.check()
-        with self.dpkg(None), self.assertRaises(ValueError):
+        with self.tools(None), self.assertRaises(ValueError):
             self.check()
 
     def test_checksum_sidecar_must_name_and_hash_this_package(self):
@@ -183,10 +190,34 @@ class ReleasePackageTests(unittest.TestCase):
             digest + "  " + self.package.name + "  extra",
         ):
             self.sidecar.write_text(sidecar + "\n")
-            with self.subTest(sidecar=sidecar), self.dpkg(self.manifest) as dpkg:
+            with self.subTest(sidecar=sidecar), self.tools(self.manifest) as tools:
                 with self.assertRaises(ValueError):
                     self.check()
-                dpkg.assert_not_called()
+                tools.assert_not_called()
+
+
+class RpmReleasePackageTests(ReleasePackageTests):
+    name = "fp840g5-native-0.1.0.fc45.x86_64.rpm"
+
+
+class ReleaseArgumentTests(unittest.TestCase):
+    def main(self, *packages):
+        argv = ["make_release.py"]
+        for package in packages:
+            argv += ["--package", package]
+        with (
+            patch.object(sys, "argv", argv),
+            patch.object(subprocess, "check_output") as git,
+            self.assertRaises(SystemExit),
+        ):
+            release.main()
+        git.assert_not_called()
+
+    def test_duplicate_or_unportable_package_names_refused_before_any_work(self):
+        deb, rpm = "fp840g5-native_0.1.0_amd64.deb", "fp840g5-native-0.1.0.fc45.x86_64.rpm"
+        self.main(deb, f"other/{deb}")
+        self.main(deb, "fp840g5-native-0.1.0~alpha1.fc45.x86_64.rpm")
+        self.main(rpm, rpm)
 
 
 if __name__ == "__main__":

@@ -7,8 +7,8 @@ and [NOTICE.md](../NOTICE.md).
 HP's firmware, Windows driver, reset payload and other recovered vendor data
 are not open source and are not relicensed by this project. Both inspected HP
 SoftPaq installers embed an EULA denying general redistribution. Consequently
-the repository, source release and public Debian package omit those payloads,
-vendor decompilation dumps and personal hardware captures. The
+the repository, source release and public Debian and Fedora packages omit those
+payloads, vendor decompilation dumps and personal hardware captures. The
 [sourced publication review](publication-license-review.md) records the checked
 packages, hashes, license scope and terms.
 
@@ -26,8 +26,8 @@ Windows executable, and checks the firmware/reset hashes. Runtime common data
 is generated from the pinned upstream data checkout; its MIT generator license
 does not establish a blanket redistribution grant for vendor payloads.
 
-The public `.deb` contains only the open-source library/guard, its two fprintd
-drop-in files and documentation.
+The public `.deb` and `.rpm` contain only the open-source library/guard, its two
+fprintd drop-in files and documentation.
 Matching complete patched library source, our guard, build scripts and license
 notices are offered at the same release. Upstream opaque capture/image test
 fixtures are omitted from that source archive with an exclusion manifest; all

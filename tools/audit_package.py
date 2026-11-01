@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LGPL-2.1-or-later
 # Copyright (C) 2026 Saatvik Sharma
-"""Check a release .deb for vendor payloads, private paths and activation scripts."""
+"""Check a release .deb or .rpm for vendor payloads, private paths and activation scripts."""
 
 import argparse
 import hashlib
@@ -15,7 +15,7 @@ from pathlib import Path, PurePosixPath
 FORBIDDEN_SUFFIXES = {".bin", ".xpfwext", ".exe", ".dll", ".pem", ".key", ".pcap", ".pcapng"}
 ALLOWED_ROOTS = ("opt/fp-840g5/", "usr/share/doc/fp840g5-native/")
 # The installer copies these into fprintd's drop-in directory; they live under the
-# private prefix because dpkg path-exclude rules commonly drop /usr/share/doc.
+# private prefix because dpkg path-exclude rules and rpm --nodocs drop /usr/share/doc.
 SERVICE_DROPINS = (
     "opt/fp-840g5/share/fp840g5/fprintd.conf",
     "opt/fp-840g5/share/fp840g5/preserve-existing.conf",
@@ -74,23 +74,32 @@ def audit_data(archive):
 
 
 def checksum_check(package):
-    fields = package.with_suffix(".deb.sha256").read_text().split()
+    fields = package.with_name(package.name + ".sha256").read_text().split()
     if len(fields) != 2 or fields[1] != package.name or not re.fullmatch("[0-9a-f]{64}", fields[0]):
         raise ValueError("Expected a checksum file naming exactly this package")
     if hashlib.sha256(package.read_bytes()).hexdigest() != fields[0]:
         raise ValueError("Package checksum mismatch")
 
 
+def payload(package):
+    """Return the package's file payload as an uncompressed tar archive."""
+    if package.suffix == ".deb":
+        return subprocess.check_output(["dpkg-deb", "--fsys-tarfile", str(package)])
+    if package.suffix == ".rpm":
+        with package.open("rb") as stream:
+            return subprocess.check_output(["rpm2archive", "--nocompression", "-"], stdin=stream)
+    raise ValueError("Release packages must be .deb or .rpm files")
+
+
 def package_manifest(package):
-    archive = subprocess.check_output(["dpkg-deb", "--fsys-tarfile", str(package)])
-    with tarfile.open(fileobj=io.BytesIO(archive)) as data:
+    with tarfile.open(fileobj=io.BytesIO(payload(package))) as data:
         for member in data.getmembers():
             if member.isfile() and str(PurePosixPath(member.name)) == MANIFEST:
                 return json.loads(data.extractfile(member).read())
     raise ValueError("Release package is missing its build manifest")
 
 
-def audit_package(package):
+def audit_deb_control(package):
     control = subprocess.check_output(["dpkg-deb", "--ctrl-tarfile", str(package)])
     with tarfile.open(fileobj=io.BytesIO(control)) as data:
         seen = set()
@@ -104,8 +113,30 @@ def audit_package(package):
                 continue
             if not member.isfile() or name not in ("control", "md5sums"):
                 raise ValueError("Release package must not run maintainer/activation scripts")
-    archive = subprocess.check_output(["dpkg-deb", "--fsys-tarfile", str(package)])
-    return audit_data(archive)
+
+
+def audit_rpm_header(package):
+    query = ["rpm", "--query", "--package"]
+    scripts = subprocess.check_output(
+        [*query, "--scripts", "--triggers", "--filetriggers", str(package)], text=True
+    )
+    if scripts.strip():
+        raise ValueError("Release package must not run maintainer/activation scripts")
+    # rpm derives soname provides automatically; the private library must not
+    # satisfy dependencies on the distribution's libfprint.
+    provides = subprocess.check_output([*query, "--provides", str(package)], text=True)
+    if any(".so" in line for line in provides.splitlines()):
+        raise ValueError("Release package must not provide its private libraries to the system")
+
+
+def audit_package(package):
+    if package.suffix == ".deb":
+        audit_deb_control(package)
+    elif package.suffix == ".rpm":
+        audit_rpm_header(package)
+    else:
+        raise ValueError("Release packages must be .deb or .rpm files")
+    return audit_data(payload(package))
 
 
 def main():

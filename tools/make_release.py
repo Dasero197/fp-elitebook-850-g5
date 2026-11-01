@@ -105,10 +105,19 @@ def extract_git(directory, destination):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--package", type=Path, required=True)
+    parser.add_argument(
+        "--package",
+        type=Path,
+        action="append",
+        required=True,
+        help="Audited .deb or .rpm; repeat to release several packages together",
+    )
     args = parser.parse_args()
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", args.package.name):
-        raise SystemExit("Release filenames must use portable characters that GitHub preserves")
+    for package in args.package:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", package.name):
+            raise SystemExit("Release filenames must use portable characters that GitHub preserves")
+    if len({package.name for package in args.package}) != len(args.package):
+        raise SystemExit("Each release package must have a distinct filename")
     public_status = subprocess.check_output(["git", "-C", str(ROOT), "status", "--porcelain"])
     if public_status:
         raise SystemExit("Commit the reviewed public source before making a release")
@@ -117,12 +126,18 @@ def main():
     commit = json.loads((ROOT / "sources.lock.json").read_text())["libfprint"]["commit"]
     patch = ROOT / "patches/libfprint-hp840g5.patch"
     patch_sha256 = hashlib.sha256(source_delta(source, commit, patch)).hexdigest()
-    release_check(args.package, commit, patch_sha256, version)
+    for package in args.package:
+        release_check(package, commit, patch_sha256, version)
     output = ROOT / "dist"
     output.mkdir(exist_ok=True)
-    binary = output / args.package.name
-    shutil.copy2(args.package, binary)
-    shutil.copy2(args.package.with_suffix(".deb.sha256"), output / (binary.name + ".sha256"))
+    binaries = []
+    for package in args.package:
+        binary = output / package.name
+        shutil.copy2(package, binary)
+        shutil.copy2(
+            package.with_name(package.name + ".sha256"), output / (binary.name + ".sha256")
+        )
+        binaries.append(binary)
     archive_path = output / f"fp840g5-native-{version}-source.tar.gz"
     with tempfile.TemporaryDirectory(
         prefix="corresponding-source-", dir=ROOT / "build"
@@ -168,7 +183,7 @@ def main():
             "-Dgtk-examples=false -Dinstalled-tests=false -Dudev_rules=disabled -Dudev_hwdb=disabled\n"
             "meson compile -C build/included\nmeson test -C build/included --suite unit-tests\n```\n\n"
             "The preservation guard source is tools/preserve_prints.c; its build/link\n"
-            "recipe is in tools/build_ubuntu_package.py. The library uses replaceable\n"
+            "recipe is in tools/package_build.py. The library uses replaceable\n"
             "shared linking, and source/build/installation scripts are supplied here.\n"
             "Vendor runtime files remain separate and are not in this source archive.\n"
         )
@@ -180,7 +195,7 @@ def main():
                 return member
 
             archive.add(tree, arcname=tree.name, filter=normalized)
-    assets = [binary, archive_path]
+    assets = [*binaries, archive_path]
     (output / "SHA256SUMS").write_text(
         "".join(
             hashlib.sha256(path.read_bytes()).hexdigest() + "  " + path.name + "\n"
@@ -188,9 +203,13 @@ def main():
         )
     )
     print(
-        "[verified] Driver-only binary, checksum sidecar, full corresponding source and SHA256SUMS prepared"
+        "[verified] Driver-only binaries, checksum sidecars, full corresponding source and SHA256SUMS prepared"
     )
-    for path in [*assets, output / (binary.name + ".sha256"), output / "SHA256SUMS"]:
+    for path in [
+        *assets,
+        *(output / (b.name + ".sha256") for b in binaries),
+        output / "SHA256SUMS",
+    ]:
         print(path)
 
 

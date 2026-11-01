@@ -22,11 +22,11 @@ firmware and extracted payloads. They are not covered by this project's license
 and are not included in public repository or release packages. See
 [licensing](docs/licensing.md) for the separate download policy.
 
-The public Debian package contains the open-source libfprint library and our
+The public Debian and Fedora packages contain the open-source libfprint library and our
 preservation guard. Matching complete corresponding source is supplied alongside
 the binary release, including the patched libfprint modules and build scripts.
 The shared library remains replaceable under `/opt/fp-840g5/lib`.
 
 This community project is not affiliated with or endorsed by HP, Synaptics,
-Validity, Ubuntu or the upstream libfprint project. Product names identify the
+Validity, Ubuntu, Fedora or the upstream libfprint project. Product names identify the
 hardware and software being supported.
