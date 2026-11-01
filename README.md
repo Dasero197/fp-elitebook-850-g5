@@ -10,11 +10,13 @@ with HP-specific fixes, reproducible builds and a preservation guard.
 [NOTICE.md](NOTICE.md) credits the upstream work. It uses the distribution's normal
 fingerprint stack; python-validity and replacement fprintd daemons are not installed.
 
-**alpha.3** adds capture readiness/presence feedback, poor-capture retries,
-cached capture commands and immediate re-arming after the sensor's no-finger
-window, so short taps are not missed. It was retested on the EliteBook: fresh
-enrollment, matching, wrong-finger rejection, identification and GNOME
-Fingerprint Login worked. See the [code and performance review](docs/performance.md).
+**alpha.4** adds **Fedora 45** packaging and installer support (build-tested in
+containers; not yet run on EliteBook hardware). **alpha.3** added capture
+readiness/presence feedback, poor-capture retries, cached capture commands and
+immediate re-arming after the sensor's no-finger window, so short taps are not
+missed; it was retested on the EliteBook under Ubuntu: fresh enrollment, matching,
+wrong-finger rejection, identification and GNOME Fingerprint Login worked. See the
+[code and performance review](docs/performance.md).
 
 **Project code is open source; HP firmware remains proprietary.** The Windows host
 driver and firmware-container format were analyzed. The firmware payload remains
@@ -54,6 +56,7 @@ sudo apt install --no-install-recommends \
 
 git clone https://github.com/saatvik333/fp-840G5.git
 cd fp-840G5
+git checkout v0.1.0-alpha.4
 
 python3 tools/native_build.py --with-vendor-data --accept-vendor-terms
 python3 tools/compile_checks.py --with-vendor-data
@@ -72,6 +75,7 @@ sudo dnf install --setopt=install_weak_deps=False \
 
 git clone https://github.com/saatvik333/fp-840G5.git
 cd fp-840G5
+git checkout v0.1.0-alpha.4
 
 python3 tools/native_build.py --with-vendor-data --accept-vendor-terms
 python3 tools/compile_checks.py --with-vendor-data
@@ -80,8 +84,7 @@ python3 tools/install.py --check
 sudo python3 tools/install.py
 ```
 
-Fedora support and the `tools/install.py` name follow v0.1.0-alpha.3; that tag
-and earlier name the Ubuntu installer `tools/install_ubuntu.py`.
+Releases up to v0.1.0-alpha.3 name the Ubuntu installer `tools/install_ubuntu.py`.
 
 Commands are verbose. Building opens no reader and changes no system service.
 `--check` validates platform/package/data without USB commands or system changes.
@@ -92,11 +95,12 @@ and enables fingerprint PAM: Ubuntu's `pam-auth-update` profile, or authselect's
 relabeled with `restorecon` and their types verified. Distribution libraries and
 existing `/var/lib/fprint` metadata are preserved. `--no-pam` leaves PAM unchanged.
 
-The [prerelease](https://github.com/saatvik333/fp-840G5/releases/tag/v0.1.0-alpha.3)
-also provides a **driver-only .deb**, SHA-256 checksums and complete corresponding
-source. The package contains no vendor firmware/data and does not activate itself.
-No Fedora RPM has been released yet. See [installation details](docs/install.md)
-for the package route, Fedora specifics and existing-print behavior.
+The [prerelease](https://github.com/saatvik333/fp-840G5/releases/tag/v0.1.0-alpha.4)
+also provides a **driver-only .deb** and a **driver-only Fedora 45 RPM**
+(hardware-untested), SHA-256 checksums and complete corresponding source. The
+packages contain no vendor firmware/data and do not activate themselves. See
+[installation details](docs/install.md) for the package route, Fedora specifics
+and existing-print behavior.
 
 ## Enroll and use
 

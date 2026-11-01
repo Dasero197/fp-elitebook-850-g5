@@ -9,11 +9,11 @@ Other operating systems can build the source but have not been runtime-validated
 Run locally with the reader clear. The installer refuses active python-validity,
 open-fprintd or temporary test daemons and custom/masked fprintd units.
 This alpha installer handles initial activation: existing fprintd drop-ins are
-refused, including a previous native integration. To move from alpha.2, run
-`sudo python3 tools/install_ubuntu.py --rollback` from the alpha.2 checkout
-first; automatic in-place upgrades are not supported. Releases up to
-v0.1.0-alpha.3 name the installer `tools/install_ubuntu.py`; it is now
-`tools/install.py` with the same options.
+refused, including a previous native integration. To upgrade, first run the
+previous release's rollback (`sudo python3 tools/install_ubuntu.py --rollback`
+from an alpha.3 or earlier checkout); automatic in-place upgrades are not
+supported. Releases up to v0.1.0-alpha.3 name the installer
+`tools/install_ubuntu.py`; it is now `tools/install.py` with the same options.
 
 Build and obtain vendor data as your regular user; only final installation needs
 sudo. Read [licensing](licensing.md) before using `--accept-vendor-terms`.
@@ -36,8 +36,9 @@ python3 tools/native_build.py --with-vendor-data --accept-vendor-terms
 python3 tools/compile_checks.py --with-vendor-data
 ```
 
-Download `fp840g5-native_0.1.0-alpha.3_amd64.deb` and its `.deb.sha256` from the
-[release](https://github.com/saatvik333/fp-840G5/releases/tag/v0.1.0-alpha.3),
+Download `fp840g5-native_0.1.0-alpha.4_amd64.deb` and its `.deb.sha256` (or, on
+Fedora 45, `fp840g5-native-0.1.0-alpha.4.fc45.x86_64.rpm` and its `.rpm.sha256`) from the
+[release](https://github.com/saatvik333/fp-840G5/releases/tag/v0.1.0-alpha.4),
 placing both in `build/`. This route still builds/tests local source while
 preparing data. Then:
 
@@ -47,8 +48,8 @@ sudo python3 tools/install.py
 ```
 
 Release filenames use portable characters so GitHub preserves them. The Debian
-package's internal version is `0.1.0~alpha3`; its download filename uses the
-project release version `0.1.0-alpha.3`.
+package's internal version is `0.1.0~alpha4`; its download filename uses the
+project release version `0.1.0-alpha.4`.
 
 `dpkg -i` or `rpm -U` alone does not fetch vendor data, select the library or
 enable PAM. The installer checks the package checksum/name/architecture and payload
@@ -65,11 +66,11 @@ Use `--no-pam` to retain your current PAM selection.
 ## Fedora 45
 
 Fedora support is build-tested in the pinned container of `Dockerfile.fedora`
-and has not run on the EliteBook. Install README's Fedora prerequisites and build
-the RPM locally with `tools/build_fedora_package.py`; no Fedora RPM has been
-released yet. It uses the Debian package's `/opt/fp-840g5` layout and drop-ins.
-The RPM version `0.1.0~alpha3` sorts before `0.1.0`; the file is named
-`fp840g5-native-0.1.0-alpha.3.fc45.x86_64.rpm`. The package advertises no
+and has not run on the EliteBook. Install README's Fedora prerequisites, then use
+the released RPM or build it locally with `tools/build_fedora_package.py`. It uses
+the Debian package's `/opt/fp-840g5` layout and drop-ins. The RPM version
+`0.1.0~alpha4` sorts before `0.1.0`; the file is named
+`fp840g5-native-0.1.0-alpha.4.fc45.x86_64.rpm`. The package advertises no
 shared-library provides, so the private library never satisfies another
 package's libfprint dependency.
 

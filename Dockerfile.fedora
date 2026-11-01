@@ -10,4 +10,4 @@ RUN python3 -m unittest discover -s tests -v \
     && python3 tools/native_build.py \
     && python3 tools/compile_checks.py \
     && python3 tools/build_fedora_package.py \
-    && python3 tools/audit_package.py build/fp840g5-native-0.1.0-alpha.3.fc45.x86_64.rpm
+    && python3 tools/audit_package.py build/fp840g5-native-0.1.0-alpha.4.fc45.x86_64.rpm
