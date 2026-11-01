@@ -2,13 +2,18 @@
 # Copyright (C) 2026 Saatvik Sharma
 """Safety boundaries for unknown or unprovisioned hardware; no USB/system writes."""
 
+import contextlib
 import copy
+import hashlib
 import importlib.util
+import io
 import json
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -138,21 +143,46 @@ class PlatformBoundaryTests(unittest.TestCase):
 
 
 class VendorBoundaryTests(unittest.TestCase):
-    def test_empty_or_extra_vendor_files_rejected(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            with self.assertRaises(ValueError):
-                installer.vendor_check(root)
-            (root / "extra.bin").write_bytes(b"not vendor data")
-            with self.assertRaises(ValueError):
-                installer.vendor_check(root)
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.content = b"pinned vendor data"
+        (self.root / "vendor-data.lock.json").write_text(
+            json.dumps({"files": {"data.bin": hashlib.sha256(self.content).hexdigest()}})
+        )
+        self.vendor = self.root / "validity"
+        self.vendor.mkdir()
+        (self.vendor / "data.bin").write_bytes(self.content)
+        self.enterContext(patch.object(installer, "ROOT", self.root))
 
-    def test_vendor_symlink_rejected(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / "link").symlink_to("/dev/null")
-            with self.assertRaises(ValueError):
-                installer.vendor_check(root)
+    def test_pinned_vendor_files_accepted(self):
+        installer.vendor_check(self.vendor)
+
+    def test_extra_changed_or_missing_vendor_files_rejected(self):
+        (self.vendor / "extra.bin").write_bytes(b"not vendor data")
+        with self.assertRaises(ValueError):
+            installer.vendor_check(self.vendor)
+        (self.vendor / "extra.bin").unlink()
+        (self.vendor / "data.bin").write_bytes(b"changed vendor data")
+        with self.assertRaises(ValueError):
+            installer.vendor_check(self.vendor)
+        (self.vendor / "data.bin").unlink()
+        with self.assertRaises(ValueError):
+            installer.vendor_check(self.vendor)
+
+    def test_vendor_symlinks_rejected(self):
+        # Both links resolve to the pinned bytes, so only the symlink rules can refuse them.
+        outside = self.root / "outside.bin"
+        outside.write_bytes(self.content)
+        (self.vendor / "data.bin").unlink()
+        (self.vendor / "data.bin").symlink_to(outside)
+        with self.assertRaises(ValueError):
+            installer.vendor_check(self.vendor)
+        (self.vendor / "data.bin").unlink()
+        (self.vendor / "data.bin").write_bytes(self.content)
+        linked = self.root / "linked-validity"
+        linked.symlink_to(self.vendor, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            installer.vendor_check(linked)
 
 
 class RecoveryBoundaryTests(unittest.TestCase):
@@ -208,6 +238,124 @@ class RecoveryBoundaryTests(unittest.TestCase):
                 self.assertRaises(ValueError),
             ):
                 installer.service_check()
+
+
+class ServiceSelectionTests(unittest.TestCase):
+    MASK = ("systemctl", "mask", "--runtime", "--now", "fprintd.service")
+    UNMASK = ("systemctl", "unmask", "--runtime", "fprintd.service")
+    RELOAD = ("systemctl", "daemon-reload")
+    RESTART = ("systemctl", "restart", "fprintd.service")
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.prefix = self.root / "prefix"
+        shipped = self.prefix / "share/fp840g5"
+        shipped.mkdir(parents=True)
+        (shipped / "fprintd.conf").write_text("[Service]\n# native library\n")
+        (shipped / "preserve-existing.conf").write_text("[Service]\n# preservation guard\n")
+        vendor = self.root / "vendor"
+        vendor.mkdir()
+        (vendor / "data.bin").write_bytes(b"vendor data")
+        self.backup = self.root / "backup"
+        self.state = "LoadState=masked\nActiveState=inactive\n"
+        self.commands = []
+        for name, value in (
+            ("PREFIX", self.prefix),
+            ("DROPINS", self.root / "dropins"),
+            ("VENDOR", vendor),
+        ):
+            self.enterContext(patch.object(installer, name, value))
+        self.enterContext(patch.object(installer, "run", side_effect=self.record))
+        self.enterContext(
+            patch.object(
+                installer.subprocess,
+                "run",
+                side_effect=lambda command, **kwargs: self.commands.append(tuple(command)),
+            )
+        )
+        self.enterContext(
+            patch.object(
+                installer,
+                "restore_config",
+                side_effect=lambda directory: self.commands.append(("restore", directory)),
+            )
+        )
+        self.enterContext(patch.object(installer, "backup_config", return_value=self.backup))
+        self.active = self.enterContext(
+            patch.object(installer, "service_active", return_value=True)
+        )
+        self.loaded = self.enterContext(patch.object(installer, "loaded_library_check"))
+        self.metadata = self.enterContext(patch.object(installer, "metadata_check"))
+        self.enterContext(patch.object(installer, "service_check"))
+        self.enterContext(patch.object(installer.os, "chown"))
+        self.enterContext(
+            patch.dict(sys.modules, {"probe_reader": SimpleNamespace(probe=lambda verbose: {})})
+        )
+        self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+
+    def record(self, *command, capture=False):
+        self.commands.append(command)
+        stdout = self.state if "--property=LoadState,ActiveState" in command else ""
+        return subprocess.CompletedProcess(command, 0, stdout)
+
+    def assertNeverStopsOrStarts(self):
+        self.assertFalse(
+            [c for c in self.commands if c[:2] in (("systemctl", "stop"), ("systemctl", "start"))]
+        )
+
+    def test_masked_before_stopping_and_restarted_on_private_dropins(self):
+        installer.install(Path("package.deb"), no_pam=True)
+        self.assertEqual(self.commands[0], self.MASK)
+        self.assertNeverStopsOrStarts()
+        self.assertIn(self.RESTART, self.commands)
+        self.assertLess(self.commands.index(self.UNMASK), self.commands.index(self.RESTART))
+        for source, name in zip(
+            ("fprintd.conf", "preserve-existing.conf"), installer.NAMES, strict=True
+        ):
+            self.assertEqual(
+                (self.root / "dropins" / name).read_text(),
+                (self.prefix / "share/fp840g5" / source).read_text(),
+            )
+
+    def test_daemon_still_active_after_mask_refused_before_probe(self):
+        self.state = "LoadState=masked\nActiveState=active\n"
+        with self.assertRaises(ValueError):
+            installer.install(Path("package.deb"), no_pam=True)
+        self.metadata.assert_not_called()
+        self.assertEqual(self.commands[-3:], [self.UNMASK, self.RELOAD, self.RESTART])
+
+    def test_interrupt_after_selection_restores_backup_while_masked(self):
+        self.loaded.side_effect = KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            installer.install(Path("package.deb"), no_pam=True)
+        self.assertIn(("restore", self.backup), self.commands)
+        restore = self.commands.index(("restore", self.backup))
+        self.assertEqual(self.commands[restore - 1], self.MASK)
+        self.assertEqual(self.commands[restore + 1 :], [self.UNMASK, self.RELOAD, self.RESTART])
+        self.assertNeverStopsOrStarts()
+
+    def test_failure_leaves_previously_stopped_daemon_stopped(self):
+        self.active.return_value = False
+        self.loaded.side_effect = ValueError("library not loaded")
+        with self.assertRaises(ValueError):
+            installer.install(Path("package.deb"), no_pam=True)
+        self.assertEqual(self.commands[-1], ("systemctl", "try-restart", "fprintd.service"))
+        self.assertNeverStopsOrStarts()
+
+    def test_rollback_restores_while_masked_then_restarts(self):
+        state = self.root / "state"
+        backup = state / "backups/20260101T000000000000Z"
+        backup.mkdir(parents=True)
+        (state / "latest-backup").write_text(f"{backup}\n")
+        with (
+            patch.object(installer, "STATE", state),
+            patch.object(installer.Path, "stat", return_value=SimpleNamespace(st_uid=0)),
+        ):
+            installer.rollback()
+        self.assertEqual(self.commands[0], self.MASK)
+        restore = self.commands.index(("restore", backup.resolve()))
+        self.assertEqual(self.commands[restore + 1 :], [self.UNMASK, self.RELOAD, self.RESTART])
+        self.assertNeverStopsOrStarts()
 
 
 if __name__ == "__main__":

@@ -37,13 +37,16 @@ def pinned_checkout(name, entry):
 
 
 def apply_patch(source, patch):
-    check = ["git", "-C", str(source), "apply", "--check", str(patch)]
+    # --index records created files in the index; make_release rejects untracked files.
+    check = ["git", "-C", str(source), "apply", "--index", "--check", str(patch)]
     result = subprocess.run(check, capture_output=True, text=True, check=False)
     if result.returncode == 0:
-        run("git", "-C", str(source), "apply", str(patch))
+        run("git", "-C", str(source), "apply", "--index", str(patch))
     elif (
         subprocess.run(
-            check[:4] + ["--reverse"] + check[4:], capture_output=True, check=False
+            ["git", "-C", str(source), "apply", "--reverse", "--check", str(patch)],
+            capture_output=True,
+            check=False,
         ).returncode
         != 0
     ):

@@ -14,6 +14,9 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from audit_package import audit_package
+from make_release import source_delta
+
 ROOT = Path(__file__).resolve().parents[1]
 PREFIX = Path("/opt/fp-840g5")
 PACKAGE = "fp840g5-native"
@@ -49,14 +52,9 @@ def main():
     if architecture != "amd64":
         raise SystemExit("This validated target is amd64")
     source = ROOT / "sources/libfprint-vcsfw"
-    lock = json.loads((ROOT / "sources.lock.json").read_text())
-    head = subprocess.check_output(
-        ["git", "-C", str(source), "rev-parse", "HEAD"], text=True
-    ).strip()
+    commit = json.loads((ROOT / "sources.lock.json").read_text())["libfprint"]["commit"]
     patch = ROOT / "patches/libfprint-hp840g5.patch"
-    actual_diff = subprocess.check_output(["git", "-C", str(source), "diff", "--binary"])
-    if head != lock["libfprint"]["commit"] or actual_diff != patch.read_bytes():
-        raise SystemExit("Source revision and complete local diff must match the pinned patch")
+    patch_sha256 = hashlib.sha256(source_delta(source, commit, patch)).hexdigest()
     build = ROOT / "build/package-libfprint"
     configure = [
         "meson",
@@ -76,10 +74,14 @@ def main():
         "-Dinstalled-tests=false",
         "-Dudev_rules=disabled",
         "-Dudev_hwdb=disabled",
+        # Keep the build directory path out of the shipped library.
+        "-Demulation-build-tree=false",
     ]
     configure.append("-Dc_args=" + json.dumps([f"-ffile-prefix-map={ROOT}=."]))
-    if (build / "meson-private/coredata.dat").exists():
-        configure.append("--reconfigure")
+    # A release package always configures from scratch: --reconfigure rejects
+    # options added to the source since the build directory was created.
+    if build.exists():
+        shutil.rmtree(build)
     run(configure)
     run(["meson", "compile", "-C", build, "-j", args.jobs])
     run(["meson", "test", "-C", build, "--suite", "unit-tests", "--print-errorlogs"])
@@ -132,20 +134,24 @@ def main():
         shutil.copy2(ROOT / "NOTICE.md", doc / "NOTICE.md")
         shutil.copy2(ROOT / "sources.lock.json", doc / "sources.lock.json")
         shutil.copy2(patch, doc / patch.name)
-        (doc / "fprintd.conf").write_text(
+        # Outside /usr/share/doc so dpkg path-exclude rules cannot drop what the installer needs.
+        dropins = installed / "share/fp840g5"
+        dropins.mkdir(parents=True)
+        (dropins / "fprintd.conf").write_text(
             "[Service]\nEnvironment=LD_LIBRARY_PATH=/opt/fp-840g5/lib\n"
             "Environment=FP_DRIVERS_ALLOWLIST=validity\n"
             "UnsetEnvironment=FP_DEVICE_EMULATION G_MESSAGES_DEBUG\n"
         )
-        (doc / "preserve-existing.conf").write_text(
+        (dropins / "preserve-existing.conf").write_text(
             "[Service]\nEnvironment=LD_PRELOAD=/opt/fp-840g5/lib/preserve-prints.so\n"
             "Environment=FP840G5_ALLOW_NATIVE_PRINT_DELETE=1\n"
         )
         (doc / "README").write_text(
             "Experimental native driver for HP EliteBook 840 G5 / 138a:00ab.\n"
             "Installing the archive does not change service or PAM configuration.\n"
-            "The supplied fprintd.conf can activate the private library after hardware checks.\n"
-            "preserve-existing.conf permits native print management and protects foreign records.\n"
+            f"The supplied {PREFIX}/share/fp840g5/fprintd.conf can activate the private\n"
+            "library after hardware checks. preserve-existing.conf beside it permits\n"
+            "native print management and protects foreign records.\n"
             "No vendor firmware/data, user templates or pairing material are included.\n"
             "Vendor data must be obtained separately under its own terms.\n"
         )
@@ -187,8 +193,8 @@ def main():
         (doc / "manifest.json").write_text(
             json.dumps(
                 {
-                    "source_commit": head,
-                    "patch_sha256": hashlib.sha256(actual_diff).hexdigest(),
+                    "source_commit": commit,
+                    "patch_sha256": patch_sha256,
                     "vendor_data_included": False,
                     "project_release": RELEASE,
                     "files": hashes,
@@ -199,8 +205,6 @@ def main():
         )
         run(["dpkg-deb", "--root-owner-group", "--build", destination, output])
         run(["dpkg-deb", "--info", output])
-        from audit_package import audit_package
-
         audit_package(output)
     output.with_suffix(".deb.sha256").write_text(
         hashlib.sha256(output.read_bytes()).hexdigest() + "  " + output.name + "\n"
@@ -209,4 +213,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except ValueError as error:
+        raise SystemExit(str(error)) from None

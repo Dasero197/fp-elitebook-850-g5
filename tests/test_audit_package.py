@@ -14,11 +14,15 @@ audit = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(audit)
 
 
-def fixture(extra=None):
+def fixture(extra=None, missing=()):
     files = {
         "./opt/fp-840g5/lib/libfprint-2.so.2.0.0": b"ELF test fixture",
         "./opt/fp-840g5/lib/preserve-prints.so": b"ELF test fixture",
+        "./opt/fp-840g5/share/fp840g5/fprintd.conf": b"[Service]\n",
+        "./opt/fp-840g5/share/fp840g5/preserve-existing.conf": b"[Service]\n",
     }
+    for name in missing:
+        del files[name]
     if extra:
         files.update(extra)
     output = io.BytesIO()
@@ -32,11 +36,21 @@ def fixture(extra=None):
 
 class PackagePublicationTests(unittest.TestCase):
     def test_driver_only_archive_accepted(self):
-        self.assertEqual(len(audit.audit_data(fixture())), 2)
+        self.assertEqual(len(audit.audit_data(fixture())), 4)
+
+    def test_service_dropins_required_under_private_prefix(self):
+        for name in (
+            "./opt/fp-840g5/share/fp840g5/fprintd.conf",
+            "./opt/fp-840g5/share/fp840g5/preserve-existing.conf",
+        ):
+            moved = "./usr/share/doc/fp840g5-native/" + name.rpartition("/")[2]
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                audit.audit_data(fixture({moved: b"[Service]\n"}, missing=(name,)))
 
     def test_vendor_data_and_authentication_storage_rejected(self):
         for path in (
             "./opt/fp-840g5/share/libfprint/validity/reset.bin",
+            "./opt/fp-840g5/share/libfprint/validity/data.json",
             "./usr/share/doc/fp840g5-native/vendor.dll",
             "./var/lib/fprint/user/template",
             "./home/user/key.pem",
@@ -88,7 +102,7 @@ class PackagePublicationTests(unittest.TestCase):
             "check_output",
             side_effect=[control_archive("./control"), fixture()],
         ):
-            self.assertEqual(len(audit.audit_package(Path("fixture.deb"))), 2)
+            self.assertEqual(len(audit.audit_package(Path("fixture.deb"))), 4)
 
 
 if __name__ == "__main__":

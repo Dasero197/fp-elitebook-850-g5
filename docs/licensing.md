@@ -26,7 +26,8 @@ Windows executable, and checks the firmware/reset hashes. Runtime common data
 is generated from the pinned upstream data checkout; its MIT generator license
 does not establish a blanket redistribution grant for vendor payloads.
 
-The public `.deb` contains only the open-source library/guard and documentation.
+The public `.deb` contains only the open-source library/guard, its two fprintd
+drop-in files and documentation.
 Matching complete patched library source, our guard, build scripts and license
 notices are offered at the same release. Upstream opaque capture/image test
 fixtures are omitted from that source archive with an exclusion manifest; all

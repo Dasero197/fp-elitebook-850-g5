@@ -74,6 +74,24 @@ def main():
         ]
     )
     run(["cc", "-g", *include, "tools/reader_smoke.c", "-o", "build/reader-smoke", *link])
+    # Invalid cycle counts must be refused (2) before enumeration; an accepted
+    # count reaches enumeration and finds no reader (1). The allowlist names no
+    # driver, so even a regression cannot open a reader here.
+    smoke_env = dict(os.environ, FP_DRIVERS_ALLOWLIST="none")
+    for argv, status in (
+        ([""], 2),
+        (["3x"], 2),
+        (["0"], 2),
+        (["11"], 2),
+        (["-1"], 2),
+        (["3", "4"], 2),
+        (["10"], 1),
+    ):
+        result = subprocess.run(
+            [ROOT / "build/reader-smoke", *argv], env=smoke_env, capture_output=True, timeout=10
+        )
+        if result.returncode != status:
+            raise SystemExit(f"reader-smoke {argv!r} exited {result.returncode}, expected {status}")
     run(
         [
             "cc",

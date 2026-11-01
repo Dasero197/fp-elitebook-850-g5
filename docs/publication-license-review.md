@@ -49,6 +49,19 @@ Dated modification notices (2026-10-13) were added to all 12 modified files
 before the release patch was exported, addressing LGPL section 2(b).
 [Audited patch](../patches/libfprint-hp840g5.patch), [LGPL 2.1](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html).
 
+Re-audited 2026-11-02 for alpha.3. The released patch has SHA-256
+`7fc071cbbafac9740cf3d5fb3d12e57cb5795ad99bc574773a945b6ed3aecf7d` and 17 changed
+files (`grep -c '^diff --git'`): 16 C/header/Meson/test files plus a 2-byte git
+binary delta to `tests/validity/custom.pcapng`, an upstream LGPL test fixture. The
+delta is the only binary hunk and changes the `GET_FW_INFO` reply bytes `af04` to
+`b004` at offsets `0xe44` and `0x1918` (file size unchanged at 6,432 bytes;
+verified with `cmp -l` against the pinned blob). It carries no vendor data. The
+patch adds no new files, firmware container, reset body, vendor executable,
+certificate/key blob, or long vendor hex payload: no added line holds a 64-digit hex
+run, and the only multi-byte table is a 4-pair synthetic test array. No upstream
+copyright/license notice is removed. Native build applies the patch with
+`git apply --index` so the release check sees the same tracked tree.
+
 The pinned native tracked tree has no standalone `.bin`, `.fw`, `.xpfwext`,
 `.exe`, `.dll`, `.deb`, `.so`, or `.a` artifact. Its binary fixtures comprise
 22 PNGs, four JPGs, and 26 PCAPNGs. The Validity capture is 6,432 bytes with 58

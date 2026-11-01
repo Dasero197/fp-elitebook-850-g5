@@ -38,11 +38,16 @@ and tester confirmation, not inferred from USB status.
 
 ## Automated verification
 
-The released alpha.2 has 219 Validity cases. The unreleased scan-review candidate
-has 225, including capture classification, byte-identical command caching and
+alpha.2 had 219 Validity cases; alpha.3 has 228, including capture
+classification, byte-identical command caching, re-arm timing and
 retry/protocol-error reporting through real libfprint verify/identify actions
-with fake device I/O. The earlier hardware results above apply to the preceding
-implementation; candidate improvements await hardware retesting.
+with fake device I/O. A 2026-11-02 retest on elitepotato found the pre-release
+candidate ended every verification on the chip's no-finger timeout. After the
+fix, four of five genuine touches matched, a different finger was not accepted
+and identify matched; with immediate re-arming four of five quick taps and four
+of five normal touches matched against the stored print. A fresh sensor wipe,
+enrollment through GNOME Settings and Fingerprint Login then worked through the
+installed package and stock fprintd.
 
 Six unit suites pass. Four default delete/clear guard checks
 and six mock production-policy/delegation checks pass without hardware. Separate

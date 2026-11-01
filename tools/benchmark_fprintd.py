@@ -8,6 +8,7 @@ import json
 import math
 import os
 import pwd
+import signal
 import statistics
 import time
 from pathlib import Path
@@ -42,11 +43,14 @@ def summarize(attempts):
     for profile in sorted({row["profile"] for row in attempts}):
         result[profile] = {}
         for group in ("genuine", "unenrolled"):
-            rows = [r for r in attempts if r["profile"] == profile and r["group"] == group]
+            scoped = [r for r in attempts if r["profile"] == profile and r["group"] == group]
+            # A pre-prompt outcome is a reader fault, not a first-attempt result.
+            rows = [r for r in scoped if r.get("operator_prompted", True)]
             matches = sum(r["status"] == "verify-match" for r in rows)
             no_matches = sum(r["status"] == "verify-no-match" for r in rows)
             result[profile][group] = {
                 "attempts": len(rows),
+                "unprompted": len(scoped) - len(rows),
                 "matches": matches,
                 "no_matches": no_matches,
                 "quality_retries": sum(r["status"] in RETRIES for r in rows),
@@ -229,13 +233,58 @@ class Benchmark:
         return row
 
 
-def write_report(path, report):
+class Terminated(SystemExit):
+    """SIGTERM/SIGHUP as an exception, so `finally` releases the reader and saves the report."""
+
+    def __init__(self, signum):
+        super().__init__(128 + signum)
+        self.signum = signum
+
+    def __str__(self):
+        return f"terminated by {signal.Signals(self.signum).name}"
+
+
+TERMINATION_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
+
+
+def raise_terminated(signum, frame):
+    # Further signals must not interrupt the cleanup this exception triggers.
+    for other in TERMINATION_SIGNALS:
+        signal.signal(other, signal.SIG_IGN)
+    raise Terminated(signum)
+
+
+def terminate_on_signal():
+    """Install the handlers; return the previous ones for restore_signals()."""
+    return {number: signal.signal(number, raise_terminated) for number in TERMINATION_SIGNALS}
+
+
+def restore_signals(previous):
+    for number, handler in previous.items():
+        signal.signal(number, handler)
+
+
+def create_report(path):
+    """Create the report exclusively (mode 0600); return its descriptor."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    # O_EXCL refuses overwriting an earlier measurement or following a symlink.
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(descriptor, "w") as stream:
-        json.dump(report, stream, indent=2)
-        stream.write("\n")
+    # O_EXCL refuses to overwrite an earlier measurement or follow a symlink, dangling or not.
+    return os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+
+
+def write_report(descriptor, report):
+    """Replace the report's contents in place; reports only grow, so truncate after writing."""
+    data = memoryview((json.dumps(report, indent=2) + "\n").encode())
+    os.lseek(descriptor, 0, os.SEEK_SET)
+    written = 0
+    while written < len(data):
+        written += os.write(descriptor, data[written:])
+    os.ftruncate(descriptor, len(data))
+    os.fsync(descriptor)
+
+
+def checkpoint(descriptor, report):
+    report["summary"] = summarize(report["attempts"])
+    write_report(descriptor, report)
 
 
 def main():
@@ -265,7 +314,7 @@ def main():
         parser.error("Trial counts must be 1..100 and timeout 5..60 seconds")
     if len(set(args.profiles)) != len(args.profiles):
         parser.error("Profiles must not be repeated")
-    if args.output.exists():
+    if os.path.lexists(args.output):
         parser.error("Output already exists; choose a new path to preserve previous measurements")
     # Lazy import keeps offline summary tests independent of D-Bus and hardware.
     from gi.repository import Gio, GLib
@@ -316,6 +365,14 @@ def main():
         flush=True,
     )
     print("No enrollment, deletion, firmware or authentication policy is changed.", flush=True)
+    # The report exists before the reader is claimed, so an unwritable path fails early
+    # and every completed trial is on disk even if the process is killed later.
+    try:
+        descriptor = create_report(args.output)
+    except OSError as error:
+        raise SystemExit(f"Cannot create report {args.output}: {error}") from error
+    previous_handlers = terminate_on_signal()
+    checkpoint(descriptor, report)
     try:
         for profile in args.profiles:
             for group, finger, count in (
@@ -331,6 +388,7 @@ def main():
                         )
                     row = bench.trial(profile, group, number, args.enrolled_finger)
                     report["attempts"].append(row)
+                    checkpoint(descriptor, report)
                     print("LIFT your finger. This trial is finished.", flush=True)
                     if profile == "reopened":
                         report["releases_ms"].append({"profile": profile, "ms": bench.release()})
@@ -355,8 +413,11 @@ def main():
         try:
             bench.release()
         finally:
-            report["summary"] = summarize(report["attempts"])
-            write_report(args.output, report)
+            try:
+                checkpoint(descriptor, report)
+            finally:
+                os.close(descriptor)
+                restore_signals(previous_handlers)
             print(f"\n[report] {args.output}", flush=True)
             print(json.dumps(report["summary"], indent=2), flush=True)
 

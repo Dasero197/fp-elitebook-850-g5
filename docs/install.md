@@ -8,8 +8,9 @@ Other operating systems can build the source but have not been runtime-validated
 Run locally with the reader clear. The installer refuses active python-validity,
 open-fprintd or temporary test daemons and custom/masked fprintd units.
 This alpha installer handles initial activation: existing fprintd drop-ins are
-refused, including a previous native integration. Roll back that integration
-before changing package versions; automatic in-place upgrades are not supported.
+refused, including a previous native integration. To move from alpha.2, run
+`sudo python3 tools/install_ubuntu.py --rollback` from the alpha.2 checkout
+first; automatic in-place upgrades are not supported.
 
 Build and obtain vendor data as your regular user; only final installation needs
 sudo. Read [licensing](licensing.md) before using `--accept-vendor-terms`.
@@ -32,8 +33,8 @@ python3 tools/native_build.py --with-vendor-data --accept-vendor-terms
 python3 tools/compile_checks.py --with-vendor-data
 ```
 
-Download `fp840g5-native_0.1.0-alpha.2_amd64.deb` and its `.deb.sha256` from the
-[release](https://github.com/saatvik333/fp-840G5/releases/tag/v0.1.0-alpha.2),
+Download `fp840g5-native_0.1.0-alpha.3_amd64.deb` and its `.deb.sha256` from the
+[release](https://github.com/saatvik333/fp-840G5/releases/tag/v0.1.0-alpha.3),
 placing both in `build/`. This route still builds/tests local source while
 preparing data. Then:
 
@@ -43,15 +44,19 @@ sudo python3 tools/install_ubuntu.py
 ```
 
 Release filenames use portable characters so GitHub preserves them. The Debian
-package's internal version is `0.1.0~alpha2`; its download filename uses the
-project release version `0.1.0-alpha.2`.
+package's internal version is `0.1.0~alpha3`; its download filename uses the
+project release version `0.1.0-alpha.3`.
 
 `dpkg -i` alone does not fetch vendor data, select the library or enable PAM.
 The installer checks the package checksum/name/architecture and payload rules,
 checks local vendor-data hashes, then probes ROM/silicon/flash/firmware metadata.
-It temporarily runtime-masks fprintd during that probe and removes the mask on
+It runtime-masks fprintd before stopping it, so D-Bus activation cannot restart
+it during that probe, refuses to probe unless it stopped, and removes the mask on
 completion or failure. It backs up configuration, installs the private library
-and local data, selects the normal fprintd stack and enables its PAM profile.
+and local data, selects the normal fprintd stack with the two drop-ins shipped in
+`/opt/fp-840g5/share/fp840g5/`, restarts fprintd and enables its PAM profile.
+If a step fails or is interrupted, the previous selection is restored while
+fprintd is masked; fprintd is then restarted only if it was running before.
 Use `--no-pam` to retain your current PAM selection.
 
 ## Existing fingerprints
@@ -97,9 +102,10 @@ supplies no password for decrypting a password-based login keyring.
 sudo python3 tools/install_ubuntu.py --rollback
 ```
 
-Backups are root-protected under `/var/lib/fp-840g5/backups/`. Rollback restores
-the previous two service drop-ins or their absence, and disables the fingerprint
-PAM profile if it was previously disabled. `pam-auth-update` is used without
+Backups are root-protected under `/var/lib/fp-840g5/backups/`. Rollback masks and
+stops fprintd, restores the previous two service drop-ins or their absence, and
+restarts fprintd if it was running. It disables the fingerprint PAM profile if
+it was previously disabled. `pam-auth-update` is used without
 `--force`; locally modified PAM files require manual review and are preserved.
 Sensor templates and host enrollment metadata are retained. Package/runtime
 files stay installed; rollback changes configuration, not the package version.

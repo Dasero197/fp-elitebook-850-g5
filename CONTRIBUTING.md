@@ -25,14 +25,19 @@ The patched source is under ignored `sources/libfprint-vcsfw`. Export a driver
 change with:
 
 ```bash
-git -C sources/libfprint-vcsfw diff --check
-git -C sources/libfprint-vcsfw diff --binary > patches/libfprint-hp840g5.patch
+git -C sources/libfprint-vcsfw diff HEAD --check
+git -C sources/libfprint-vcsfw -c core.abbrev=7 -c diff.noprefix=false \
+  -c diff.mnemonicPrefix=false -c color.diff=false \
+  diff HEAD --binary --no-ext-diff --no-color > patches/libfprint-hp840g5.patch
 ```
 
 Keep the exact base commit in [sources.lock.json](sources.lock.json). The package
-builder requires the complete source diff to match the patch. Describe the
-trigger, behavior change and meaningful checks in your pull request. Do not
-report unit tests as hardware validation.
+builder and release script require this pinned-format diff of the complete
+source against that commit, staged or not, to match the patch byte for byte, and
+refuse untracked files; `tools/native_build.py` applies the patch with
+`git apply --index`, and you must `git add` any new files before exporting.
+Describe the trigger, behavior change and meaningful checks in your pull request.
+Do not report unit tests as hardware validation.
 
 ## Hardware reports
 
@@ -52,6 +57,8 @@ records. Factory-empty provisioning and firmware upload remain unvalidated.
 
 Build the driver-only Ubuntu package with `tools/build_ubuntu_package.py`, audit
 it with `tools/audit_package.py`, and create matching complete corresponding
-source with `tools/make_release.py`. Never upload the local vendor-data directory
-or a package containing it. Source and binary must be available together under
-the same release with licenses and checksums. See [licensing](docs/licensing.md).
+source with `tools/make_release.py`, which refuses a package whose checksum
+sidecar or build manifest (source commit, patch hash, VERSION) does not match.
+Never upload the local vendor-data directory or a package containing it. Source
+and binary must be available together under the same release with licenses and
+checksums. See [licensing](docs/licensing.md).

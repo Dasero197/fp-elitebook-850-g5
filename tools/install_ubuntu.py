@@ -136,12 +136,10 @@ def vendor_check(directory=VENDOR):
 
 
 def package_check(package):
+    from audit_package import audit_package, checksum_check
+
     package = package.resolve(strict=True)
-    fields = package.with_suffix(".deb.sha256").read_text().split()
-    if len(fields) != 2 or fields[1] != package.name or not re.fullmatch("[0-9a-f]{64}", fields[0]):
-        raise ValueError("Expected a checksum file naming exactly this package")
-    if hashlib.sha256(package.read_bytes()).hexdigest() != fields[0]:
-        raise ValueError("Package checksum mismatch")
+    checksum_check(package)
     identity = run("dpkg-deb", "--field", package, "Package", "Architecture", capture=True).stdout
     properties = dict(line.split(":", 1) for line in identity.splitlines() if ":" in line)
     if (
@@ -149,8 +147,6 @@ def package_check(package):
         or properties.get("Architecture", "").strip() != "amd64"
     ):
         raise ValueError("Unexpected package name or architecture")
-    from audit_package import audit_package
-
     audit_package(package)
     return package
 
@@ -166,6 +162,21 @@ def service_active():
         ).returncode
         == 0
     )
+
+
+def isolate_service():
+    # Mask before stopping so D-Bus activation cannot restart the daemon behind us.
+    run("systemctl", "mask", "--runtime", "--now", "fprintd.service")
+    state = dict(
+        line.split("=", 1)
+        for line in run(
+            "systemctl", "show", "fprintd.service", "--property=LoadState,ActiveState", capture=True
+        ).stdout.splitlines()
+        if "=" in line
+    )
+    # A daemon that crashed earlier can remain "failed"; neither state has a process.
+    if state.get("LoadState") != "masked" or state.get("ActiveState") not in ("inactive", "failed"):
+        raise ValueError("The daemon could not be stopped and isolated from the reader")
 
 
 def service_check():
@@ -289,23 +300,10 @@ def install(package, no_pam):
     successful = False
     try:
         print(
-            "[1/6] Temporarily stop and runtime-mask the daemon for metadata preflight", flush=True
+            "[1/6] Temporarily runtime-mask and stop the daemon for metadata preflight", flush=True
         )
-        run("systemctl", "stop", "fprintd.service")
         masked = True
-        run("systemctl", "mask", "--runtime", "fprintd.service")
-        if (
-            run(
-                "systemctl",
-                "show",
-                "fprintd.service",
-                "--property=LoadState",
-                "--value",
-                capture=True,
-            ).stdout.strip()
-            != "masked"
-        ):
-            raise ValueError("The daemon could not be isolated for the reader probe")
+        isolate_service()
         from probe_reader import probe
 
         metadata_check(probe(verbose=True))
@@ -343,14 +341,15 @@ def install(package, no_pam):
             os.chown(path, 0, 0)
         DROPINS.mkdir(parents=True, exist_ok=True)
         changed = True
-        document = Path("/usr/share/doc/fp840g5-native")
+        document = PREFIX / "share/fp840g5"
         for source, name in zip(("fprintd.conf", "preserve-existing.conf"), NAMES, strict=True):
             shutil.copy2(document / source, DROPINS / name)
             (DROPINS / name).chmod(0o644)
         run("systemctl", "unmask", "--runtime", "fprintd.service")
         masked = False
         run("systemctl", "daemon-reload")
-        run("systemctl", "start", "fprintd.service")
+        # Restart, not start: an instance activated meanwhile would keep the stock library.
+        run("systemctl", "restart", "fprintd.service")
         loaded_library_check()
         print("[5/6] Configure the standard Ubuntu fingerprint PAM profile", flush=True)
         if not no_pam:
@@ -369,10 +368,13 @@ def install(package, no_pam):
             flush=True,
         )
         print(f"Rollback: sudo python3 {ROOT / 'tools/install_ubuntu.py'} --rollback", flush=True)
-    except Exception:
+    except BaseException:
         if changed and backup is not None:
             print("[recovery] Restore previous service/PAM selection", flush=True)
-            subprocess.run(["systemctl", "stop", "fprintd.service"], check=False)
+            masked = True
+            subprocess.run(
+                ["systemctl", "mask", "--runtime", "--now", "fprintd.service"], check=False
+            )
             try:
                 restore_config(backup)
             except (ValueError, OSError, subprocess.CalledProcessError) as recovery:
@@ -382,8 +384,10 @@ def install(package, no_pam):
         if masked:
             run("systemctl", "unmask", "--runtime", "fprintd.service")
             run("systemctl", "daemon-reload")
-        if not successful and was_active:
-            run("systemctl", "start", "fprintd.service")
+        if not successful:
+            # try-restart leaves a stopped daemon stopped but replaces one that was
+            # started on drop-ins that have since been restored.
+            run("systemctl", "restart" if was_active else "try-restart", "fprintd.service")
 
 
 def rollback():
@@ -392,11 +396,14 @@ def rollback():
         raise ValueError("Unexpected rollback backup path")
     if directory.stat().st_uid != 0:
         raise ValueError("Rollback backup must be root-owned")
-    run("systemctl", "stop", "fprintd.service")
+    was_active = service_active()
     try:
+        isolate_service()
         restore_config(directory)
     finally:
-        run("systemctl", "start", "fprintd.service")
+        run("systemctl", "unmask", "--runtime", "fprintd.service")
+        run("systemctl", "daemon-reload")
+        run("systemctl", "restart" if was_active else "try-restart", "fprintd.service")
     print(
         "Previous service/PAM selection restored. Package/data stay installed; prints were not deleted.",
         flush=True,

@@ -5,6 +5,8 @@
  * Default: block every delete/clear operation for lab tests.
  * FP840G5_ALLOW_NATIVE_PRINT_DELETE=1: permit individual native Validity FP1
  * prints, but keep foreign/unknown prints and whole-storage clearing blocked.
+ * After deleting the last print, the driver erases the DB partition to reclaim
+ * flash only when it held no other print and no other root record.
  * FP1 is a structured ownership marker, not a cryptographic provenance claim.
  */
 #ifndef _GNU_SOURCE

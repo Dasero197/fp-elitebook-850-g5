@@ -4,14 +4,23 @@
 """Check a release .deb for vendor payloads, private paths and activation scripts."""
 
 import argparse
+import hashlib
 import io
 import json
+import re
 import subprocess
 import tarfile
 from pathlib import Path, PurePosixPath
 
 FORBIDDEN_SUFFIXES = {".bin", ".xpfwext", ".exe", ".dll", ".pem", ".key", ".pcap", ".pcapng"}
 ALLOWED_ROOTS = ("opt/fp-840g5/", "usr/share/doc/fp840g5-native/")
+# The installer copies these into fprintd's drop-in directory; they live under the
+# private prefix because dpkg path-exclude rules commonly drop /usr/share/doc.
+SERVICE_DROPINS = (
+    "opt/fp-840g5/share/fp840g5/fprintd.conf",
+    "opt/fp-840g5/share/fp840g5/preserve-existing.conf",
+)
+MANIFEST = "usr/share/doc/fp840g5-native/manifest.json"
 
 
 def audit_data(archive):
@@ -58,7 +67,27 @@ def audit_data(archive):
         raise ValueError("Release package is missing the native library")
     if not any(name.endswith("/preserve-prints.so") for name in names):
         raise ValueError("Release package is missing the preservation guard")
+    for dropin in SERVICE_DROPINS:
+        if dropin not in names:
+            raise ValueError(f"Release package is missing the fprintd drop-in {dropin}")
     return names
+
+
+def checksum_check(package):
+    fields = package.with_suffix(".deb.sha256").read_text().split()
+    if len(fields) != 2 or fields[1] != package.name or not re.fullmatch("[0-9a-f]{64}", fields[0]):
+        raise ValueError("Expected a checksum file naming exactly this package")
+    if hashlib.sha256(package.read_bytes()).hexdigest() != fields[0]:
+        raise ValueError("Package checksum mismatch")
+
+
+def package_manifest(package):
+    archive = subprocess.check_output(["dpkg-deb", "--fsys-tarfile", str(package)])
+    with tarfile.open(fileobj=io.BytesIO(archive)) as data:
+        for member in data.getmembers():
+            if member.isfile() and str(PurePosixPath(member.name)) == MANIFEST:
+                return json.loads(data.extractfile(member).read())
+    raise ValueError("Release package is missing its build manifest")
 
 
 def audit_package(package):

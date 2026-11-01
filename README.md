@@ -10,11 +10,11 @@ with HP-specific fixes, reproducible builds and a preservation guard.
 [NOTICE.md](NOTICE.md) credits the upstream work. It uses Ubuntu's normal
 fingerprint stack; python-validity and replacement fprintd daemons are not installed.
 
-The `improve-scan-feedback` branch contains an **unreleased alpha.3 candidate**:
-capture readiness/presence feedback, explicit poor-capture retries and cached
-command preparation. Automated tests pass; these changes still await hardware
-retesting. The installation instructions below select the tested alpha.2 release.
-See the [code and performance review](docs/performance.md).
+**alpha.3** adds capture readiness/presence feedback, poor-capture retries,
+cached capture commands and immediate re-arming after the sensor's no-finger
+window, so short taps are not missed. It was retested on the EliteBook: fresh
+enrollment, matching, wrong-finger rejection, identification and GNOME
+Fingerprint Login worked. See the [code and performance review](docs/performance.md).
 
 **Project code is open source; HP firmware remains proprietary.** The Windows host
 driver and firmware-container format were analyzed. The firmware payload remains
@@ -51,7 +51,7 @@ sudo apt install --no-install-recommends \
 
 git clone https://github.com/saatvik333/fp-840G5.git
 cd fp-840G5
-git checkout v0.1.0-alpha.2
+git checkout v0.1.0-alpha.3
 
 python3 tools/native_build.py --with-vendor-data --accept-vendor-terms
 python3 tools/compile_checks.py --with-vendor-data
@@ -67,7 +67,7 @@ under `/opt/fp-840g5`, selects the library through two standard fprintd drop-ins
 and enables Ubuntu's fingerprint PAM profile. Distribution libraries and existing
 `/var/lib/fprint` metadata are preserved. `--no-pam` leaves PAM selection unchanged.
 
-The [prerelease](https://github.com/saatvik333/fp-840G5/releases/tag/v0.1.0-alpha.2)
+The [prerelease](https://github.com/saatvik333/fp-840G5/releases/tag/v0.1.0-alpha.3)
 also provides a **driver-only .deb**, SHA-256 checksums and complete corresponding
 source. The package contains no vendor firmware/data and does not activate itself.
 See [installation details](docs/install.md) for that route and existing-print behavior.
@@ -95,8 +95,7 @@ cryptographic ownership proof. See [preservation details](docs/install.md#existi
 
 ## Tests and limits
 
-Six native unit suites pass, including **225 Validity cases** on this review branch
-(219 in alpha.2), plus four default
+Six native unit suites pass, including **228 Validity cases**, plus four default
 preservation API checks and six policy/delegation tests. [Hardware results](docs/validation.md)
 record the cancellation failure reproduced and fixed. CI builds/tests source
 without vendor downloads or hardware access.

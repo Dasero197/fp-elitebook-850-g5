@@ -14,9 +14,77 @@ import tarfile
 import tempfile
 from pathlib import Path
 
-from audit_package import audit_package
+from audit_package import audit_package, checksum_check, package_manifest
 
 ROOT = Path(__file__).resolve().parents[1]
+# Opaque capture/image test fixtures are not needed to build the library.
+OMITTED_SUFFIXES = (".pcap", ".pcapng", ".png", ".jpg", ".jpeg")
+# Pin the configuration-dependent diff format the exported patch is written in.
+PINNED_DIFF = (
+    "-c",
+    "core.abbrev=7",
+    "-c",
+    "diff.noprefix=false",
+    "-c",
+    "diff.mnemonicPrefix=false",
+    "-c",
+    "color.diff=false",
+    "diff",
+    "HEAD",
+    "--binary",
+    "--no-ext-diff",
+    "--no-color",
+)
+
+
+def source_delta(source, commit, patch):
+    """Return the native source's complete delta after proving it is exactly pin + patch."""
+    git = ["git", "-C", str(source)]
+    head = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+    if head != commit:
+        raise ValueError(f"Native source is at {head}, not the pinned {commit}")
+    status = subprocess.check_output([*git, "status", "--porcelain", "--untracked-files=all"])
+    if any(line.startswith(b"??") for line in status.splitlines()):
+        raise ValueError(
+            "Native source has untracked files; stage them in the patch or remove them"
+        )
+    delta = subprocess.check_output([*git, *PINNED_DIFF])
+    if delta != patch.read_bytes():
+        raise ValueError("Native source changes against HEAD must match the exported patch exactly")
+    return delta
+
+
+def overlay_changes(source, destination):
+    """Overlay every change against HEAD, staged or not, onto an extracted HEAD tree.
+
+    Returns changed fixtures left out under the same policy as extract_git.
+    """
+    excluded = []
+    names = subprocess.check_output(
+        ["git", "-C", str(source), "diff", "HEAD", "--name-only", "--no-renames", "-z"], text=True
+    ).split("\0")
+    for name in filter(None, names):
+        if Path(name).suffix.lower() in OMITTED_SUFFIXES:
+            excluded.append(name)
+        elif (source / name).exists():
+            (destination / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source / name, destination / name)
+        else:
+            (destination / name).unlink(missing_ok=True)
+    return excluded
+
+
+def release_check(package, commit, patch_sha256, version):
+    """Accept only the audited package built from this pin, patch and VERSION."""
+    checksum_check(package)
+    audit_package(package)
+    manifest = package_manifest(package)
+    expected = {"source_commit": commit, "patch_sha256": patch_sha256, "project_release": version}
+    for key, value in expected.items():
+        if manifest.get(key) != value:
+            raise ValueError(
+                f"Package {key} {manifest.get(key)!r} does not match release {value!r}"
+            )
 
 
 def extract_git(directory, destination):
@@ -27,7 +95,7 @@ def extract_git(directory, destination):
     with tarfile.open(fileobj=io.BytesIO(archive)) as data:
         members = []
         for member in data.getmembers():
-            if Path(member.name).suffix.lower() in (".pcap", ".pcapng", ".png", ".jpg", ".jpeg"):
+            if Path(member.name).suffix.lower() in OMITTED_SUFFIXES:
                 excluded.append(member.name)
             else:
                 members.append(member)
@@ -44,17 +112,12 @@ def main():
     public_status = subprocess.check_output(["git", "-C", str(ROOT), "status", "--porcelain"])
     if public_status:
         raise SystemExit("Commit the reviewed public source before making a release")
-    source = ROOT / "sources/libfprint-vcsfw"
-    lock = json.loads((ROOT / "sources.lock.json").read_text())
-    head = subprocess.check_output(
-        ["git", "-C", str(source), "rev-parse", "HEAD"], text=True
-    ).strip()
-    patch = ROOT / "patches/libfprint-hp840g5.patch"
-    delta = subprocess.check_output(["git", "-C", str(source), "diff", "--binary"])
-    if head != lock["libfprint"]["commit"] or delta != patch.read_bytes():
-        raise SystemExit("Complete native source must match the released pin and patch")
-    audit_package(args.package)
     version = (ROOT / "VERSION").read_text().strip()
+    source = ROOT / "sources/libfprint-vcsfw"
+    commit = json.loads((ROOT / "sources.lock.json").read_text())["libfprint"]["commit"]
+    patch = ROOT / "patches/libfprint-hp840g5.patch"
+    patch_sha256 = hashlib.sha256(source_delta(source, commit, patch)).hexdigest()
+    release_check(args.package, commit, patch_sha256, version)
     output = ROOT / "dist"
     output.mkdir(exist_ok=True)
     binary = output / args.package.name
@@ -70,19 +133,15 @@ def main():
         native = tree / "libfprint"
         native.mkdir()
         excluded = extract_git(source, native)
-        modified = subprocess.check_output(
-            ["git", "-C", str(source), "diff", "--name-only"], text=True
-        ).splitlines()
-        for name in modified:
-            shutil.copy2(source / name, native / name)
+        excluded = sorted({*excluded, *overlay_changes(source, native)})
         (tree / "SOURCE-MANIFEST.json").write_text(
             json.dumps(
                 {
                     "project_commit": subprocess.check_output(
                         ["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True
                     ).strip(),
-                    "libfprint_base_commit": head,
-                    "patch_sha256": hashlib.sha256(delta).hexdigest(),
+                    "libfprint_base_commit": commit,
+                    "patch_sha256": patch_sha256,
                     "omitted_upstream_test_fixtures": excluded,
                     "source_files": {
                         str(p.relative_to(native)): hashlib.sha256(p.read_bytes()).hexdigest()
@@ -136,4 +195,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except ValueError as error:
+        raise SystemExit(str(error)) from None

@@ -143,11 +143,11 @@ index 4f71db6..0ef6c86 100644
    validity_sensor_state_clear (&self->sensor);
    validity_pair_state_free (&self->pair_state);
 diff --git a/libfprint/drivers/validity/validity.h b/libfprint/drivers/validity/validity.h
-index 98d9218..d5d0eec 100644
+index 98d9218..2b7ed47 100644
 --- a/libfprint/drivers/validity/validity.h
 +++ b/libfprint/drivers/validity/validity.h
 @@ -1,3 +1,4 @@
-+/* Modified 2026-10-13 by Saatvik Sharma: declare bounded cleanup, capture outcomes and a per-calibration command cache. */
++/* Modified 2026-10-13 and 2026-11-02 by Saatvik Sharma: declare bounded cleanup, capture outcomes, a per-calibration command cache, the enrollment commit point and the delete reclaim check. */
  /*
   * Validity/Synaptics VCSFW fingerprint sensor driver
   *
@@ -203,7 +203,16 @@ index 98d9218..d5d0eec 100644
  /* List prints SSM states */
  typedef enum {
    LIST_GET_STORAGE = 0,
-@@ -313,10 +342,14 @@ struct _FpiDeviceValidity
+@@ -231,6 +260,8 @@ typedef enum {
+   DELETE_GET_STORAGE_RECV,
+   DELETE_LOOKUP_USER,
+   DELETE_LOOKUP_USER_RECV,
++  DELETE_DB_INFO,              /* last print: may the partition be erased? */
++  DELETE_DB_INFO_RECV,
+   DELETE_DEL_RECORD,
+   DELETE_DEL_RECORD_RECV,
+   DELETE_GET_OWNER,            /* re-read the deleted finger's user record */
+@@ -313,10 +344,15 @@ struct _FpiDeviceValidity
    gboolean enroll_frame_rejected;   /* sensor rejected (0x0526) or flagged the last frame -- retry stage */
    guint    enroll_reject_retries;   /* cumulative frame retries -- bounds broken-firmware loops */
    gint     enroll_reported;         /* highest completed_stages reported this action */
@@ -212,13 +221,23 @@ index 98d9218..d5d0eec 100644
    /* Verify: retry state for empty/phantom captures (no finger down) */
    guint    verify_capture_retries;
    gboolean verify_recapture;
++  gint64   verify_armed_us;         /* monotonic time the last capture was armed */
 +  ValidityVerifyCaptureOutcome verify_capture_outcome;
 +  guint8  *verify_capture_cmd;
 +  gsize    verify_capture_cmd_len;
  
    /* Verify/identify mode flag: TRUE = identify, FALSE = verify */
    gboolean identify_mode;
-@@ -412,6 +445,26 @@ typedef enum {
+@@ -339,7 +375,7 @@ struct _FpiDeviceValidity
+   guint16  delete_total_fingers;   /* fingers tallied while scanning all users */
+   gboolean delete_found;           /* the print to delete was located */
+   gboolean delete_scan_ok;         /* every get_user during the scan succeeded */
+-  gboolean delete_reclaim;         /* this delete empties the chip -> erase to reclaim */
++  gboolean delete_reclaim;         /* this delete empties the partition -> erase to reclaim */
+ 
+   /* Command SSM: manages the send-cmd/recv-response cycle */
+   FpiSsm *cmd_ssm;
+@@ -412,6 +448,31 @@ typedef enum {
  ValidityErrClass validity_classify_error (const GError *error,
                                            gboolean      device_alive);
  
@@ -242,10 +261,15 @@ index 98d9218..d5d0eec 100644
 +                                    const guint8 *cmd,
 +                                    gsize         cmd_len);
 +
++/* The action's cancellable for enrollment state @ssm, or NULL once
++ * ENROLL_CREATE_FINGER has sent the finger's new_record (validity_enroll.c). */
++GCancellable *validity_enroll_cancellable (FpiSsm       *ssm,
++                                           GCancellable *cancellable);
++
  /* Liveness probe: TRUE if the sensor still answers on the bus (a reset that
   * only dropped the session) vs FALSE if it has left (re-enumeration). Does one
   * cheap control request; only call off the hot path (i.e. on an error). */
-@@ -447,6 +500,15 @@ void validity_list (FpDevice *device);
+@@ -447,6 +508,17 @@ void validity_list (FpDevice *device);
  void validity_delete (FpDevice *device);
  void validity_clear_storage (FpDevice *device);
  
@@ -257,10 +281,18 @@ index 98d9218..d5d0eec 100644
 +const guint8 *validity_verify_get_capture_command (FpiDeviceValidity *self,
 +                                                    gsize             *out_len);
 +void validity_verify_clear_capture_cache (FpiDeviceValidity *self);
++guint validity_verify_rearm_delay_ms (gint64 armed_us,
++                                      gint64 now_us);
 +
  /* Match correlation helpers (validity_verify.c) -- exposed for unit testing */
  gboolean validity_print_matches_record (FpPrint                   *print,
                                          const ValidityMatchResult *match,
+@@ -473,3 +545,5 @@ gboolean validity_delete_find_finger (FpPrint            *print,
+ gboolean validity_delete_owner_is_empty (FpPrint            *print,
+                                          guint16             owner_dbid,
+                                          const ValidityUser *user);
++gboolean validity_delete_may_reclaim (const ValidityDbInfo *info,
++                                      guint16               storage_dbid);
 diff --git a/libfprint/drivers/validity/validity_capture.c b/libfprint/drivers/validity/validity_capture.c
 index 578d815..96ffd0a 100644
 --- a/libfprint/drivers/validity/validity_capture.c
@@ -322,11 +354,11 @@ index f90fb26..a1e6e2d 100644
    "/usr/local/share/libfprint/validity",
    NULL,
 diff --git a/libfprint/drivers/validity/validity_enroll.c b/libfprint/drivers/validity/validity_enroll.c
-index 782bb20..51d6b21 100644
+index 782bb20..aa869be 100644
 --- a/libfprint/drivers/validity/validity_enroll.c
 +++ b/libfprint/drivers/validity/validity_enroll.c
 @@ -1,3 +1,4 @@
-+/* Modified 2026-10-13 by Saatvik Sharma: finish sensor cleanup after enrollment cancellation. */
++/* Modified 2026-10-13 and 2026-11-02 by Saatvik Sharma: finish sensor cleanup after enrollment cancellation; complete an enrollment whose record is committed. */
  /*
   * Enrollment state machine for Validity/Synaptics VCSFW sensors
   *
@@ -374,7 +406,40 @@ index 782bb20..51d6b21 100644
    g_clear_pointer (&self->enroll_template, g_free);
    self->enroll_template_len = 0;
    vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
-@@ -942,6 +928,20 @@ enroll_run_state (FpiSsm   *ssm,
+@@ -920,6 +906,23 @@ enroll_create_finger_recv (FpiSsm            *ssm,
+   fpi_ssm_next_state (ssm);
+ }
+ 
++/* new_record for the finger is the commit point: once ENROLL_CREATE_FINGER has
++ * sent it, the print is stored (or being stored) on the chip. An internal
++ * cancellation (suspend, overheating) after that point would report failure
++ * for a stored print and leave an orphan record, so the bounded tail
++ * (call_cleanups, record interrupt, LED off) ignores the cancellable and
++ * enrollment reports the print. */
++GCancellable *
++validity_enroll_cancellable (FpiSsm       *ssm,
++                             GCancellable *cancellable)
++{
++  gint state = fpi_ssm_get_cur_state (ssm);
++
++  if (state > ENROLL_CREATE_FINGER && state < ENROLL_CANCEL_CAPTURE_STOP)
++    return NULL;
++  return cancellable;
++}
++
+ static void
+ enroll_wait_finger_int (FpiSsm            *ssm,
+                         FpiDeviceValidity *self)
+@@ -932,7 +935,7 @@ enroll_wait_finger_int (FpiSsm            *ssm,
+   fpi_usb_transfer_fill_interrupt (transfer, VALIDITY_EP_INT_IN,
+                                    VALIDITY_USB_INT_DATA_SIZE);
+   fpi_usb_transfer_submit (transfer, 5000,
+-                           fpi_device_get_cancellable (FP_DEVICE (self)),
++                           validity_enroll_cancellable (ssm, fpi_device_get_cancellable (dev)),
+                            update_interrupt_cb, ssm);
+ }
+ 
+@@ -942,6 +945,22 @@ enroll_run_state (FpiSsm   *ssm,
  {
    FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
  
@@ -388,14 +453,16 @@ index 782bb20..51d6b21 100644
 +    }
 +
 +  /* A command already on the wire must finish, but a pending cancellation
-+   * must stop the next capture/update/record write at the state boundary. */
-+  if (validity_action_check_cancel (ssm, fpi_device_get_cancellable (dev)))
++   * must stop the next capture/update/record write at the state boundary,
++   * up to and including ENROLL_CREATE_FINGER. */
++  if (validity_action_check_cancel (ssm,
++                                    validity_enroll_cancellable (ssm, fpi_device_get_cancellable (dev))))
 +    return;
 +
    switch (fpi_ssm_get_cur_state (ssm))
      {
      case ENROLL_CLEANUP_STALE:
-@@ -1155,6 +1155,7 @@ enroll_run_state (FpiSsm   *ssm,
+@@ -1155,6 +1174,7 @@ enroll_run_state (FpiSsm   *ssm,
          gsize cmd_len;
          guint8 *cmd = validity_db_build_cmd_enrollment_update (
            self->enroll_template, self->enroll_template_len, &cmd_len);
@@ -403,7 +470,7 @@ index 782bb20..51d6b21 100644
          vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
          g_free (cmd);
        }
-@@ -1174,6 +1175,9 @@ enroll_run_state (FpiSsm   *ssm,
+@@ -1174,6 +1194,9 @@ enroll_run_state (FpiSsm   *ssm,
        break;
  
      case ENROLL_CLEANUPS_RECV:
@@ -413,7 +480,7 @@ index 782bb20..51d6b21 100644
        if (self->cmd_response_status != VCSFW_STATUS_OK &&
            self->cmd_response_status != 0x0491)
          fp_warn ("call_cleanups (1st) failed: status=0x%04x",
-@@ -1211,6 +1215,7 @@ enroll_run_state (FpiSsm   *ssm,
+@@ -1211,6 +1234,7 @@ enroll_run_state (FpiSsm   *ssm,
          gsize cmd_len;
          guint8 *cmd = validity_db_build_cmd_enrollment_update (
            self->enroll_template, self->enroll_template_len, &cmd_len);
@@ -421,7 +488,7 @@ index 782bb20..51d6b21 100644
          vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
          g_free (cmd);
        }
-@@ -1230,6 +1235,9 @@ enroll_run_state (FpiSsm   *ssm,
+@@ -1230,6 +1254,9 @@ enroll_run_state (FpiSsm   *ssm,
        break;
  
      case ENROLL_CLEANUPS_READ_RECV:
@@ -431,7 +498,7 @@ index 782bb20..51d6b21 100644
        if (self->cmd_response_status != VCSFW_STATUS_OK &&
            self->cmd_response_status != 0x0491)
          fp_warn ("call_cleanups (2nd) failed: status=0x%04x",
-@@ -1304,6 +1312,7 @@ enroll_run_state (FpiSsm   *ssm,
+@@ -1304,6 +1331,7 @@ enroll_run_state (FpiSsm   *ssm,
          gsize cmd_len;
          guint8 *cmd = validity_db_build_cmd_new_record (
            1, 4, 3, (const guint8 *) name, name_len, &cmd_len);
@@ -439,7 +506,7 @@ index 782bb20..51d6b21 100644
          vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
          g_free (cmd);
        }
-@@ -1332,6 +1341,9 @@ enroll_run_state (FpiSsm   *ssm,
+@@ -1332,6 +1360,9 @@ enroll_run_state (FpiSsm   *ssm,
        break;
  
      case ENROLL_INIT_STORAGE_CLEAN_RECV:
@@ -449,7 +516,7 @@ index 782bb20..51d6b21 100644
        /* Now retry get_user_storage to get the dbid */
        fpi_ssm_jump_to_state (ssm, ENROLL_GET_STORAGE);
        break;
-@@ -1357,6 +1369,7 @@ enroll_run_state (FpiSsm   *ssm,
+@@ -1357,6 +1388,7 @@ enroll_run_state (FpiSsm   *ssm,
        break;
  
      case ENROLL_CREATE_USER:
@@ -457,7 +524,7 @@ index 782bb20..51d6b21 100644
        enroll_create_user (ssm, self);
        break;
  
-@@ -1374,6 +1387,9 @@ enroll_run_state (FpiSsm   *ssm,
+@@ -1374,6 +1406,9 @@ enroll_run_state (FpiSsm   *ssm,
        break;
  
      case ENROLL_CREATE_USER_CLEANUPS_RECV:
@@ -467,7 +534,7 @@ index 782bb20..51d6b21 100644
        fpi_ssm_next_state (ssm);
        break;
  
-@@ -1398,6 +1414,7 @@ enroll_run_state (FpiSsm   *ssm,
+@@ -1398,6 +1433,7 @@ enroll_run_state (FpiSsm   *ssm,
        break;
  
      case ENROLL_CREATE_FINGER:
@@ -475,7 +542,7 @@ index 782bb20..51d6b21 100644
        enroll_create_finger (ssm, self);
        break;
  
-@@ -1415,6 +1432,9 @@ enroll_run_state (FpiSsm   *ssm,
+@@ -1415,6 +1451,9 @@ enroll_run_state (FpiSsm   *ssm,
        break;
  
      case ENROLL_FINAL_CLEANUPS_RECV:
@@ -485,7 +552,7 @@ index 782bb20..51d6b21 100644
        fpi_ssm_next_state (ssm);
        break;
  
-@@ -1469,6 +1489,8 @@ enroll_ssm_done (FpiSsm   *ssm,
+@@ -1469,6 +1508,8 @@ enroll_ssm_done (FpiSsm   *ssm,
  {
    FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
  
@@ -494,7 +561,7 @@ index 782bb20..51d6b21 100644
    if (error)
      {
        g_clear_pointer (&self->enroll_template, g_free);
-@@ -1476,6 +1498,13 @@ enroll_ssm_done (FpiSsm   *ssm,
+@@ -1476,6 +1517,13 @@ enroll_ssm_done (FpiSsm   *ssm,
        g_clear_pointer (&self->bulk_data, g_free);
        self->bulk_data_len = 0;
  
@@ -508,7 +575,7 @@ index 782bb20..51d6b21 100644
        /* Recoverable mid-operation reset? Reconnect and restart enroll instead
         * of failing the action (bounded; a true removal falls through). The
         * on-chip enroll session is lost on reset, so this restarts from stage 0
-@@ -1588,6 +1617,7 @@ validity_enroll (FpDevice *device)
+@@ -1588,6 +1636,7 @@ validity_enroll (FpDevice *device)
        self->enroll_reported = 0;         /* and the reported progress */
      }
  
@@ -900,15 +967,15 @@ index 71988d8..b9a8d1b 100644
  #define VCSFW_CMD_CLEANUPS 0x1a
  
 diff --git a/libfprint/drivers/validity/validity_verify.c b/libfprint/drivers/validity/validity_verify.c
-index 157556a..2575863 100644
+index 157556a..d84546b 100644
 --- a/libfprint/drivers/validity/validity_verify.c
 +++ b/libfprint/drivers/validity/validity_verify.c
 @@ -1,3 +1,4 @@
-+/* Modified 2026-10-13 by Saatvik Sharma: preserve cancellation cleanup and distinguish unusable captures with ready/finger feedback. */
++/* Modified 2026-10-13 and 2026-11-02 by Saatvik Sharma: preserve cancellation cleanup and distinguish unusable captures with ready/finger feedback; erase the DB partition after a delete only when its storage is the sole root. */
  /*
   * Verify and Identify state machines for Validity/Synaptics VCSFW sensors
   *
-@@ -50,6 +51,122 @@
+@@ -50,6 +51,131 @@
  #include "validity.h"
  #include "vcsfw_protocol.h"
  
@@ -930,18 +997,25 @@ index 157556a..2575863 100644
 +}
 +
 +/* libfprint callers expect Gio cancellation, including when GUsb supplied
-+ * the interrupt error. Other errors retain their original domain and code. */
++ * the interrupt error. Other errors retain their original domain and code.
++ * A completed action (no error) is a result, not a cancellation: enrollment
++ * finishes its committed record write despite a late cancel. */
 +GError *
 +validity_cancel_error (GError       *error,
 +                       GCancellable *cancellable)
 +{
-+  gboolean cancelled = validity_classify_error (error, FALSE) == VALIDITY_ERR_CANCELLED ||
-+                       (cancellable && g_cancellable_is_cancelled (cancellable));
++  gboolean cancelled;
++
++  if (!error)
++    return NULL;
++
++  cancelled = validity_classify_error (error, FALSE) == VALIDITY_ERR_CANCELLED ||
++              (cancellable && g_cancellable_is_cancelled (cancellable));
 +
 +  if (cancelled && !g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
 +    {
 +      GError *cancel_error = g_error_new_literal (G_IO_ERROR, G_IO_ERROR_CANCELLED,
-+                                                  error ? error->message : "Fingerprint operation cancelled");
++                                                  error->message);
 +      g_clear_error (&error);
 +      return cancel_error;
 +    }
@@ -977,12 +1051,14 @@ index 157556a..2575863 100644
 +  g_return_if_fail (state >= 0 && state < VALIDITY_CANCEL_NUM_STATES);
 +  g_return_if_fail (send != NULL);
 +
-+  /* Normal completion already took its normal cleanup path; non-cancellation
-+   * errors keep their existing recovery policy. Only cancellation enters this
++  /* Normal completion already took its normal cleanup path, including when a
++   * cancel arrived after enrollment's record commit; non-cancellation errors
++   * keep their existing recovery policy. Only cancellation enters this
 +   * bounded best-effort stop sequence. FpiSsm preserves its first error if a
 +   * cleanup child fails and still runs the remaining cleanup states. */
-+  if (validity_classify_error (fpi_ssm_get_error (ssm), FALSE) != VALIDITY_ERR_CANCELLED &&
-+      !(cancellable && g_cancellable_is_cancelled (cancellable)))
++  if (!fpi_ssm_get_error (ssm) ||
++      (validity_classify_error (fpi_ssm_get_error (ssm), FALSE) != VALIDITY_ERR_CANCELLED &&
++       !(cancellable && g_cancellable_is_cancelled (cancellable))))
 +    {
 +      fpi_ssm_next_state (ssm);
 +      return;
@@ -1031,7 +1107,7 @@ index 157556a..2575863 100644
  /* ================================================================
   * Interrupt helpers (shared with enrollment)
   * ================================================================ */
-@@ -66,13 +183,8 @@ verify_interrupt_cb (FpiUsbTransfer *transfer,
+@@ -66,13 +192,8 @@ verify_interrupt_cb (FpiUsbTransfer *transfer,
  
    if (error)
      {
@@ -1047,7 +1123,7 @@ index 157556a..2575863 100644
        fpi_ssm_mark_failed (ssm, error);
        return;
      }
-@@ -123,6 +235,7 @@ verify_interrupt_cb (FpiUsbTransfer *transfer,
+@@ -123,6 +244,7 @@ verify_interrupt_cb (FpiUsbTransfer *transfer,
      {
        if (int_type == VALIDITY_INT_FINGER_DOWN)
          {
@@ -1055,7 +1131,7 @@ index 157556a..2575863 100644
            fpi_ssm_next_state (ssm);
            return;
          }
-@@ -518,15 +631,34 @@ validity_verify_clear_match_state (FpiDeviceValidity *self)
+@@ -518,15 +640,34 @@ validity_verify_clear_match_state (FpiDeviceValidity *self)
   * Verify/Identify SSM
   * ================================================================ */
  
@@ -1094,7 +1170,7 @@ index 157556a..2575863 100644
  
    if (!cmd)
      {
-@@ -537,7 +669,6 @@ verify_build_capture (FpiSsm            *ssm,
+@@ -537,7 +678,6 @@ verify_build_capture (FpiSsm            *ssm,
      }
  
    vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
@@ -1102,15 +1178,16 @@ index 157556a..2575863 100644
  }
  
  static void
-@@ -552,6 +683,7 @@ verify_capture_recv (FpiSsm            *ssm,
+@@ -552,6 +692,8 @@ verify_capture_recv (FpiSsm            *ssm,
                             fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
        return;
      }
++  self->verify_armed_us = g_get_monotonic_time ();
 +  fpi_device_report_finger_status (FP_DEVICE (self), FP_FINGER_STATUS_NEEDED);
    fpi_ssm_next_state (ssm);
  }
  
-@@ -603,7 +735,8 @@ verify_get_match_user (FpiSsm            *ssm,
+@@ -603,7 +745,8 @@ verify_get_match_user (FpiSsm            *ssm,
     * with the print(s) being matched. Nothing to read on a no-match. */
    guint16 user_dbid;
  
@@ -1120,13 +1197,35 @@ index 157556a..2575863 100644
                                      &user_dbid))
      {
        fpi_ssm_jump_to_state (ssm, VERIFY_DONE);
-@@ -635,17 +768,93 @@ verify_get_match_user_recv (FpiSsm            *ssm,
+@@ -635,17 +778,116 @@ verify_get_match_user_recv (FpiSsm            *ssm,
    fpi_ssm_next_state (ssm);
  }
  
++/* Minimum time between arming no-finger captures. It only bounds a capture
++ * that ends early; it adds no gap after the chip's own no-finger window. */
++#define VALIDITY_VERIFY_MIN_ARM_PERIOD_MS 300
++
++guint
++validity_verify_rearm_delay_ms (gint64 armed_us,
++                                gint64 now_us)
++{
++  gint64 elapsed_ms = (now_us - armed_us) / 1000;
++
++  if (elapsed_ms < 0)
++    return VALIDITY_VERIFY_MIN_ARM_PERIOD_MS;
++  if (elapsed_ms >= VALIDITY_VERIFY_MIN_ARM_PERIOD_MS)
++    return 0;
++  return VALIDITY_VERIFY_MIN_ARM_PERIOD_MS - (guint) elapsed_ms;
++}
++
 +/* The status payload is length(4 LE) followed by x/y/w1/w2/error (12 bytes).
 + * No-finger captures are distinct from non-empty frames the chip rejected.
-+ * Do not match flawed frames or wait silently for a finger already placed. */
++ * Do not match flawed frames or wait silently for a finger already placed.
++ * A non-OK status means the capture window closed without a finger: on the
++ * 0xd51 an armed identify capture with nothing on the sensor ends after about
++ * 390 ms with interrupt 03 20 07 and status 0x0007. That is a re-arm, as in
++ * python-validity's identify loop, never retry feedback or a protocol error.
++ * Only an OK reply with a malformed payload is invalid. */
 +ValidityVerifyCaptureOutcome
 +validity_verify_classify_capture (guint16       status,
 +                                  const guint8 *data,
@@ -1135,8 +1234,9 @@ index 157556a..2575863 100644
 +  guint16 x, y;
 +  guint32 err;
 +
-+  if (status != VCSFW_STATUS_OK || !data || data_len != 16 ||
-+      FP_READ_UINT32_LE (data) != 12)
++  if (status != VCSFW_STATUS_OK)
++    return VALIDITY_VERIFY_CAPTURE_EMPTY;
++  if (!data || data_len != 16 || FP_READ_UINT32_LE (data) != 12)
 +    return VALIDITY_VERIFY_CAPTURE_INVALID;
 +
 +  x = FP_READ_UINT16_LE (data + 4);
@@ -1214,7 +1314,7 @@ index 157556a..2575863 100644
        /* The match decision must come from this attempt's get_match_result
         * alone; drop anything an earlier action left behind. */
        validity_verify_clear_match_state (self);
-@@ -688,43 +897,26 @@ verify_run_state (FpiSsm   *ssm,
+@@ -688,43 +930,34 @@ verify_run_state (FpiSsm   *ssm,
        break;
  
      case VERIFY_GET_PRG_STATUS_RECV:
@@ -1248,6 +1348,14 @@ index 157556a..2575863 100644
 -             * cancel) rather than a fixed driver-side timeout. */
 -            self->verify_recapture = TRUE;
 -            fp_dbg ("Verify: empty capture (no finger yet) -- re-arming (attempt %u)",
++      if (self->cmd_response_data && self->cmd_response_len >= 16)
++        {
++          const guint8 *d = self->cmd_response_data;
++          fp_dbg ("Verify capture status 0x%04x: x=%u y=%u w1=%u w2=%u error=0x%08x",
++                  self->cmd_response_status, FP_READ_UINT16_LE (d + 4),
++                  FP_READ_UINT16_LE (d + 6), FP_READ_UINT16_LE (d + 8),
++                  FP_READ_UINT16_LE (d + 10), FP_READ_UINT32_LE (d + 12));
++        }
 +      self->verify_capture_outcome = validity_verify_classify_capture (
 +        self->cmd_response_status, self->cmd_response_data, self->cmd_response_len);
 +      self->verify_recapture = self->verify_capture_outcome == VALIDITY_VERIFY_CAPTURE_EMPTY;
@@ -1277,20 +1385,37 @@ index 157556a..2575863 100644
        fpi_ssm_next_state (ssm);
        break;
  
-@@ -744,6 +936,12 @@ verify_run_state (FpiSsm   *ssm,
+@@ -737,12 +970,26 @@ verify_run_state (FpiSsm   *ssm,
+ 
+     case VERIFY_CAPTURE_STOP_RECV:
+       /* Cleanup status doesn't matter. If the last capture was empty (no
+-       * finger), loop back to re-arm; a short delay avoids busy-looping the
+-       * sensor while waiting for the user to place a finger. */
++       * finger), loop back to re-arm at most once per minimum arm period.
++       * The 0xd51 already holds each no-finger window for about 390 ms, so
++       * it re-arms at once and a short tap is not lost in a host-side gap;
++       * a capture that ends early is still rate-limited. */
+       if (self->verify_recapture)
+         {
++          guint delay = validity_verify_rearm_delay_ms (self->verify_armed_us,
++                                                        g_get_monotonic_time ());
++
            self->verify_recapture = FALSE;
-           fpi_ssm_jump_to_state_delayed (ssm, VERIFY_BUILD_CAPTURE, 300);
-         }
+-          fpi_ssm_jump_to_state_delayed (ssm, VERIFY_BUILD_CAPTURE, 300);
++          if (delay == 0)
++            fpi_ssm_jump_to_state (ssm, VERIFY_BUILD_CAPTURE);
++          else
++            fpi_ssm_jump_to_state_delayed (ssm, VERIFY_BUILD_CAPTURE, delay);
++        }
 +      else if (self->verify_capture_outcome != VALIDITY_VERIFY_CAPTURE_VALID)
 +        {
 +          /* Finish normal cleanup before reporting retry or protocol error.
 +           * The unusable frame must never reach the matching command. */
 +          fpi_ssm_jump_to_state (ssm, VERIFY_CLEANUP);
-+        }
+         }
        else
          {
-           fpi_ssm_next_state (ssm);
-@@ -863,10 +1061,25 @@ verify_ssm_done (FpiSsm   *ssm,
+@@ -863,10 +1110,25 @@ verify_ssm_done (FpiSsm   *ssm,
  {
    FpiDeviceValidity *self = FPI_DEVICE_VALIDITY (dev);
  
@@ -1316,7 +1441,7 @@ index 157556a..2575863 100644
        /* Recoverable mid-operation reset? Reconnect and retry instead of
         * failing the action (bounded; a true removal falls through). */
        if (validity_recover_or_fail (self, error, verify_reconnect_done,
-@@ -884,6 +1097,12 @@ verify_ssm_done (FpiSsm   *ssm,
+@@ -884,6 +1146,12 @@ verify_ssm_done (FpiSsm   *ssm,
        return;
      }
  
@@ -1329,7 +1454,7 @@ index 157556a..2575863 100644
    /* Parse stored match result */
    MatchResult match = { 0 };
    gboolean have_match = FALSE;
-@@ -1051,7 +1270,8 @@ validity_verify (FpDevice *device)
+@@ -1051,7 +1319,8 @@ validity_verify (FpDevice *device)
    else
      self->reconnect_attempts = 0;        /* fresh action -- reset the budget */
  
@@ -1339,7 +1464,7 @@ index 157556a..2575863 100644
    fpi_ssm_start (ssm, verify_ssm_done);
  }
  
-@@ -1075,7 +1295,8 @@ validity_identify (FpDevice *device)
+@@ -1075,7 +1344,8 @@ validity_identify (FpDevice *device)
    else
      self->reconnect_attempts = 0;
  
@@ -1349,6 +1474,117 @@ index 157556a..2575863 100644
    fpi_ssm_start (ssm, verify_ssm_done);
  }
  
+@@ -1370,6 +1640,26 @@ validity_delete_owner_is_empty (FpPrint            *print,
+          print_owns_record (print, user);
+ }
+ 
++/**
++ * validity_delete_may_reclaim:
++ * @info: db_info read after the scan found @storage_dbid holds only the print
++ * @storage_dbid: the scanned StgWindsor user storage record
++ *
++ * Erasing the DB partition removes every record in it, not only the storage
++ * the delete scanned. Another root holds records that scan never saw (for
++ * example another operating system's storage), so the erase is allowed only
++ * when @storage_dbid is the partition's single root.
++ *
++ * Returns: %TRUE if the partition may be erased to reclaim flash
++ */
++gboolean
++validity_delete_may_reclaim (const ValidityDbInfo *info,
++                             guint16               storage_dbid)
++{
++  return info && info->n_roots == 1 && info->roots &&
++         info->roots[0] == storage_dbid;
++}
++
+ 
+ static void
+ delete_get_storage (FpiSsm            *ssm,
+@@ -1457,14 +1747,15 @@ delete_lookup_user (FpiSsm            *ssm,
+           return;
+         }
+ 
+-      /* If the print being deleted is the only finger left on the chip,
+-       * deleting it empties the DB. Flag it so delete_ssm_done erases the
+-       * partition and reclaims the flash (del_record alone never compacts).
++      /* If the print being deleted is the only finger left in the storage,
++       * deleting it may empty the DB partition; DELETE_DB_INFO decides whether
++       * erasing it reclaims the flash (del_record alone never compacts).
+        * Skip the reclaim if any get_user failed -- an undercount could erase a
+        * finger we simply could not read. */
+-      self->delete_reclaim = (self->delete_scan_ok &&
+-                              self->delete_total_fingers == 1);
+-      fpi_ssm_jump_to_state (ssm, DELETE_DEL_RECORD);
++      if (self->delete_scan_ok && self->delete_total_fingers == 1)
++        fpi_ssm_jump_to_state (ssm, DELETE_DB_INFO);
++      else
++        fpi_ssm_jump_to_state (ssm, DELETE_DEL_RECORD);
+       return;
+     }
+ 
+@@ -1524,6 +1815,29 @@ delete_lookup_user_recv (FpiSsm            *ssm,
+   fpi_ssm_jump_to_state (ssm, DELETE_LOOKUP_USER);
+ }
+ 
++static void
++delete_db_info_recv (FpiSsm            *ssm,
++                     FpiDeviceValidity *self)
++{
++  ValidityDbInfo info = { 0 };
++
++  /* An unreadable db_info cannot prove the partition is only this storage:
++   * delete the record alone. */
++  if (self->cmd_response_status == VCSFW_STATUS_OK &&
++      self->cmd_response_data &&
++      validity_db_parse_info (self->cmd_response_data,
++                              self->cmd_response_len, &info))
++    self->delete_reclaim = validity_delete_may_reclaim (&info,
++                                                        self->delete_storage_dbid);
++
++  if (!self->delete_reclaim)
++    fp_info ("Delete: not erasing the DB partition (db_info status=0x%04x, "
++             "roots=%u); deleting the record only",
++             self->cmd_response_status, info.n_roots);
++  validity_db_info_clear (&info);
++  fpi_ssm_next_state (ssm);
++}
++
+ static void
+ delete_del_record (FpiSsm            *ssm,
+                    FpiDeviceValidity *self)
+@@ -1663,6 +1977,19 @@ delete_run_state (FpiSsm   *ssm,
+       delete_lookup_user_recv (ssm, self);
+       break;
+ 
++    case DELETE_DB_INFO:
++      {
++        gsize cmd_len;
++        guint8 *cmd = validity_db_build_cmd_db_info (&cmd_len);
++        vcsfw_tls_cmd_send (self, ssm, cmd, cmd_len, NULL);
++        g_free (cmd);
++      }
++      break;
++
++    case DELETE_DB_INFO_RECV:
++      delete_db_info_recv (ssm, self);
++      break;
++
+     case DELETE_DEL_RECORD:
+       delete_del_record (ssm, self);
+       break;
+@@ -1727,8 +2054,9 @@ delete_ssm_done (FpiSsm   *ssm,
+ 
+   /* Deleting the last enrolled print only removes the record; the on-chip DB
+    * never compacts, so the flash stays occupied. When we just deleted the last
+-   * print, erase the partition to reclaim it (same erase as clear_storage) so
+-   * the user-facing "remove all prints" flow actually frees space. */
++   * print and its storage is the partition's only root, erase the partition to
++   * reclaim it (same erase as clear_storage) so the user-facing "remove all
++   * prints" flow actually frees space. */
+   if (!error && self->delete_reclaim)
+     {
+       FpiSsm *erase;
 diff --git a/libfprint/drivers/validity/vcsfw_protocol.c b/libfprint/drivers/validity/vcsfw_protocol.c
 index 75d4eb0..cceba3a 100644
 --- a/libfprint/drivers/validity/vcsfw_protocol.c
@@ -1423,12 +1659,51 @@ index 41aac84..16a96b0 100644
  
  cc = meson.get_compiler('c')
  cpp = meson.get_compiler('cpp')
+diff --git a/meson_options.txt b/meson_options.txt
+index 3c4cd26..7844eba 100644
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -1,3 +1,4 @@
++# Modified 2026-11-02 by Saatvik Sharma: add emulation-build-tree for packaged builds.
+ option('drivers',
+        description: 'Drivers to integrate, "default" selects the default set, "all" selects all drivers',
+        type: 'string',
+@@ -34,3 +35,7 @@ option('installed-tests',
+        description: 'Whether to install the installed tests',
+        type: 'boolean',
+        value: true)
++option('emulation-build-tree',
++       description: 'Let the library load the test-emulation helper from the build tree',
++       type: 'boolean',
++       value: true)
+diff --git a/tests/meson.build b/tests/meson.build
+index f6a2c97..a80cceb 100644
+--- a/tests/meson.build
++++ b/tests/meson.build
+@@ -1,3 +1,4 @@
++# Modified 2026-11-02 by Saatvik Sharma: option to keep the build tree out of packaged libraries.
+ envs = environment()
+ # Enable debug messages and abort on warnings
+ envs.set('G_DEBUG', 'fatal-warnings')
+@@ -87,8 +88,11 @@ test_emulation_lib = shared_library('fprint-test-emulation',
+ test_emulation = configuration_data()
+ test_emulation.set_quoted('FPI_EMULATION_ENV_VAR',
+   fp_device_emulation_env_var)
++# Packaged builds disable the build-tree path so the shipped library never
++# embeds (or tries to load a helper from) the directory it was built in.
+ test_emulation.set_quoted('FPI_EMULATION_HELPER_BUILDDIR',
+-  meson.project_build_root() / 'tests')
++  get_option('emulation-build-tree') ? meson.project_build_root() / 'tests'
++    : libexecdir / 'installed-tests' / versioned_libname)
+ test_emulation.set_quoted('FPI_EMULATION_HELPER_INSTALLDIR',
+   libexecdir / 'installed-tests' / versioned_libname)
+ test_emulation.set_quoted('FPI_EMULATION_HELPER_MODULE',
 diff --git a/tests/test-validity.c b/tests/test-validity.c
-index 3bb5d26..3fe5540 100644
+index 3bb5d26..c23f307 100644
 --- a/tests/test-validity.c
 +++ b/tests/test-validity.c
 @@ -1,3 +1,4 @@
-+/* Modified 2026-10-13 by Saatvik Sharma: test HP preflight, firmware status, data lookup, cancellation, capture outcomes and cache invalidation. */
++/* Modified 2026-10-13 and 2026-11-02 by Saatvik Sharma: test HP preflight, firmware status, data lookup, cancellation, capture outcomes, cache invalidation, the enrollment commit point and delete reclaim. */
  /*
   * Unit tests for the validity (VCSFW) fingerprint driver
   *
@@ -1550,7 +1825,7 @@ index 3bb5d26..3fe5540 100644
  /* ================================================================
   * T3.2b: test_fw_info_parse_unknown_status
   *
-@@ -2881,6 +2977,176 @@ test_user_get_id (void)
+@@ -2881,6 +2977,196 @@ test_user_get_id (void)
   * ================================================================ */
  
  /* Verify reports a match only for the print whose record the chip matched */
@@ -1584,9 +1859,15 @@ index 3bb5d26..3fe5540 100644
 +  g_assert_cmpint (validity_verify_classify_capture (VCSFW_STATUS_OK, reply, 16),
 +                   ==, VALIDITY_VERIFY_CAPTURE_RETRY);
 +
-+  /* A bad transport/protocol reply must not masquerade as finger waiting. */
-+  g_assert_cmpint (validity_verify_classify_capture (0x0450, reply, 16),
-+                   ==, VALIDITY_VERIFY_CAPTURE_INVALID);
++  /* A closed capture window with no finger (hardware: 0x0007 about 390 ms
++   * after arming, interrupt 03 20 07) re-arms silently, whatever the payload,
++   * as python-validity's identify loop does. It is neither retry feedback nor
++   * a protocol error. */
++  g_assert_cmpint (validity_verify_classify_capture (0x0007, reply, 16),
++                   ==, VALIDITY_VERIFY_CAPTURE_EMPTY);
++  g_assert_cmpint (validity_verify_classify_capture (0x0450, NULL, 0),
++                   ==, VALIDITY_VERIFY_CAPTURE_EMPTY);
++  /* A malformed OK reply must not masquerade as finger waiting. */
 +  g_assert_cmpint (validity_verify_classify_capture (VCSFW_STATUS_OK, NULL, 16),
 +                   ==, VALIDITY_VERIFY_CAPTURE_INVALID);
 +  for (gsize len = 0; len < 16; len++)
@@ -1599,12 +1880,27 @@ index 3bb5d26..3fe5540 100644
 +                   ==, VALIDITY_VERIFY_CAPTURE_INVALID);
 +}
 +
++/* The chip's ~390 ms no-finger window re-arms with no host gap (a short tap
++ * must not fall between captures); a capture ending early is rate-limited. */
++static void
++test_verify_rearm_delay (void)
++{
++  const gint64 armed = 1000000;
++
++  g_assert_cmpuint (validity_verify_rearm_delay_ms (armed, armed + 390000), ==, 0);
++  g_assert_cmpuint (validity_verify_rearm_delay_ms (armed, armed + 300000), ==, 0);
++  g_assert_cmpuint (validity_verify_rearm_delay_ms (armed, armed + 299999), ==, 1);
++  g_assert_cmpuint (validity_verify_rearm_delay_ms (armed, armed + 20000), ==, 280);
++  g_assert_cmpuint (validity_verify_rearm_delay_ms (armed, armed), ==, 300);
++  /* A clock that appears to run backwards never shortens the bound. */
++  g_assert_cmpuint (validity_verify_rearm_delay_ms (armed, armed - 5000), ==, 300);
++}
++
 +static void
 +capture_failure_fake_action (FpDevice *dev)
 +{
 +  FpiDeviceFake *fake = FPI_DEVICE_FAKE (dev);
 +  ValidityVerifyCaptureOutcome outcome = GPOINTER_TO_UINT (fake->user_data);
-+  fpi_device_report_finger_status (dev, FP_FINGER_STATUS_NEEDED);
 +  g_assert_true (validity_verify_complete_capture_outcome (dev, outcome));
 +}
 +
@@ -1673,7 +1969,6 @@ index 3bb5d26..3fe5540 100644
 +    }
 +  if (!identify)
 +    g_assert_false (matched);
-+  g_assert_cmpuint (fp_device_get_finger_status (dev), ==, FP_FINGER_STATUS_NONE);
 +  g_clear_error (&error);
 +  g_assert_true (fp_device_close_sync (dev, NULL, &error));
 +  g_assert_no_error (error);
@@ -1727,7 +2022,65 @@ index 3bb5d26..3fe5540 100644
  static void
  test_match_decide_verify (void)
  {
-@@ -3450,6 +3716,348 @@ test_classify_error (void)
+@@ -3296,6 +3582,32 @@ test_delete_owner_is_empty (void)
+   validity_user_clear (&user);
+ }
+ 
++/* Erasing the DB partition removes every record in it. A delete that empties
++ * the scanned storage reclaims only when that storage is the single root. */
++static void
++test_delete_may_reclaim (void)
++{
++  guint16 storage[] = { 3 };
++  guint16 foreign[] = { 7 };
++  guint16 both[] = { 3, 7 };
++  ValidityDbInfo info = { .n_roots = 1, .roots = storage };
++
++  g_assert_true (validity_delete_may_reclaim (&info, 3));
++  g_assert_false (validity_delete_may_reclaim (&info, 7));
++
++  info.roots = foreign;
++  g_assert_false (validity_delete_may_reclaim (&info, 3));
++
++  info.n_roots = G_N_ELEMENTS (both);
++  info.roots = both;
++  g_assert_false (validity_delete_may_reclaim (&info, 3));
++
++  info.n_roots = 0;
++  info.roots = NULL;
++  g_assert_false (validity_delete_may_reclaim (&info, 3));
++  g_assert_false (validity_delete_may_reclaim (NULL, 3));
++}
++
+ /* ================================================================
+  * R4: enroll_user_dbid and delete_storage_dbid are separate fields
+  *
+@@ -3395,14 +3707,16 @@ test_delete_states_exist (void)
+   g_assert_cmpint (DELETE_GET_STORAGE_RECV, ==, 1);
+   g_assert_cmpint (DELETE_LOOKUP_USER, ==, 2);
+   g_assert_cmpint (DELETE_LOOKUP_USER_RECV, ==, 3);
+-  g_assert_cmpint (DELETE_DEL_RECORD, ==, 4);
+-  g_assert_cmpint (DELETE_DEL_RECORD_RECV, ==, 5);
+-  g_assert_cmpint (DELETE_GET_OWNER, ==, 6);
+-  g_assert_cmpint (DELETE_GET_OWNER_RECV, ==, 7);
+-  g_assert_cmpint (DELETE_DEL_OWNER, ==, 8);
+-  g_assert_cmpint (DELETE_DEL_OWNER_RECV, ==, 9);
+-  g_assert_cmpint (DELETE_DONE, ==, 10);
+-  g_assert_cmpint (DELETE_NUM_STATES, ==, 11);
++  g_assert_cmpint (DELETE_DB_INFO, ==, 4);
++  g_assert_cmpint (DELETE_DB_INFO_RECV, ==, 5);
++  g_assert_cmpint (DELETE_DEL_RECORD, ==, 6);
++  g_assert_cmpint (DELETE_DEL_RECORD_RECV, ==, 7);
++  g_assert_cmpint (DELETE_GET_OWNER, ==, 8);
++  g_assert_cmpint (DELETE_GET_OWNER_RECV, ==, 9);
++  g_assert_cmpint (DELETE_DEL_OWNER, ==, 10);
++  g_assert_cmpint (DELETE_DEL_OWNER_RECV, ==, 11);
++  g_assert_cmpint (DELETE_DONE, ==, 12);
++  g_assert_cmpint (DELETE_NUM_STATES, ==, 13);
+ }
+ 
+ /* ================================================================
+@@ -3450,6 +3764,387 @@ test_classify_error (void)
    g_error_free (e);
  }
  
@@ -1742,6 +2095,7 @@ index 3bb5d26..3fe5540 100644
 +  gboolean     enrolling;
 +  gboolean     pending_writes;
 +  gboolean     boundary_cancel;
++  gboolean     commit_cancel;
 +  gboolean     cancel_before_error;
 +  gint         action_state;
 +  gint         start_cleanup;
@@ -1807,9 +2161,25 @@ index 3bb5d26..3fe5540 100644
 +
 +  if (test->boundary_cancel)
 +    {
-+      g_assert_false (validity_action_check_cancel (ssm, test->cancellable));
++      /* Enrollment applies its production state policy: up to and including
++       * ENROLL_CREATE_FINGER the action's cancellable still stops it. */
++      GCancellable *cancellable = test->enrolling ?
++                                  validity_enroll_cancellable (ssm, test->cancellable) :
++                                  test->cancellable;
++
++      g_assert_false (validity_action_check_cancel (ssm, cancellable));
 +      g_cancellable_cancel (test->cancellable);
-+      g_assert_true (validity_action_check_cancel (ssm, test->cancellable));
++      g_assert_true (validity_action_check_cancel (ssm, cancellable));
++    }
++  else if (test->commit_cancel)
++    {
++      /* An internal cancel (suspend, overheating) after new_record was sent
++       * must neither fail the state check nor abort the record interrupt. */
++      g_cancellable_cancel (test->cancellable);
++      g_assert_null (validity_enroll_cancellable (ssm, test->cancellable));
++      g_assert_false (validity_action_check_cancel (ssm,
++                                                    validity_enroll_cancellable (ssm, test->cancellable)));
++      fpi_ssm_mark_completed (ssm);
 +    }
 +  else if (test->initial_error)
 +    {
@@ -2027,6 +2397,28 @@ index 3bb5d26..3fe5540 100644
 +}
 +
 +static void
++test_cancel_enroll_after_commit (void)
++{
++  g_autoptr(FpDevice) dev = g_object_new (FPI_TYPE_DEVICE_FAKE, NULL);
++
++  /* Once ENROLL_CREATE_FINGER has sent new_record the print is stored. The
++   * tail completes, no cancel cleanup runs, and the result is success rather
++   * than an error for a record left on the chip. */
++  for (gint state = ENROLL_CREATE_FINGER_RECV; state <= ENROLL_DONE; state++)
++    {
++      CancelTest test = { .enrolling = TRUE, .pending_writes = TRUE,
++                          .action_state = state, .commit_cancel = TRUE };
++
++      cancel_test_start (&test, dev);
++      g_assert_true (test.completed);
++      g_assert_null (test.pending_child);
++      g_assert_cmpuint (test.commands->len, ==, 0);
++      g_assert_no_error (test.error);
++      cancel_test_clear (&test);
++    }
++}
++
++static void
 +test_cancel_during_command_error (void)
 +{
 +  g_autoptr(FpDevice) dev = g_object_new (FPI_TYPE_DEVICE_FAKE, NULL);
@@ -2076,7 +2468,7 @@ index 3bb5d26..3fe5540 100644
  /* ================================================================
   * R1f: match_result_clear frees hash
   *
-@@ -4752,6 +5360,232 @@ test_pair_decide (void)
+@@ -4752,6 +5447,232 @@ test_pair_decide (void)
                     ==, VALIDITY_PAIR_REFUSE_UNREADABLE);
  }
  
@@ -2309,7 +2701,219 @@ index 3bb5d26..3fe5540 100644
  /* ================================================================
   * T7.14: serialize_partition — known output format
   * ================================================================ */
-@@ -6796,6 +7630,14 @@ main (int argc, char *argv[])
+@@ -6301,6 +7222,33 @@ write_hmac_file (const gchar  *path,
+   g_assert_true (g_file_set_contents (path, (const gchar *) buf, total, NULL));
+ }
+ 
++/* Replace every entry of the driver's data search list (configured prefix and
++ * system directories) so installed vendor data cannot satisfy a test. Returns
++ * the original list for data_search_paths_restore(). */
++static const gchar **
++data_search_paths_override (const gchar *first,
++                            const gchar *second)
++{
++  guint n = g_strv_length ((gchar **) validity_data_search_paths);
++  const gchar **saved = g_memdup2 (validity_data_search_paths,
++                                   (n + 1) * sizeof (*saved));
++
++  g_assert_cmpuint (n, >=, 2);
++  validity_data_search_paths[0] = first;
++  validity_data_search_paths[1] = second;
++  for (guint i = 2; i < n; i++)
++    validity_data_search_paths[i] = NULL;
++  return saved;
++}
++
++static void
++data_search_paths_restore (const gchar **saved)
++{
++  for (guint i = 0; saved[i] != NULL; i++)
++    validity_data_search_paths[i] = saved[i];
++  g_free (saved);
++}
++
+ /* ================================================================
+  * T8.8: load_device — missing directory returns DATA_NOT_FOUND
+  * ================================================================ */
+@@ -6312,10 +7260,8 @@ test_data_load_device_missing (void)
+   validity_data_store_init (&store);
+ 
+   /* Temporarily override search paths to non-existent directories */
+-  const gchar *saved0 = validity_data_search_paths[0];
+-  const gchar *saved1 = validity_data_search_paths[1];
+-  validity_data_search_paths[0] = "/tmp/nonexistent_validity_data_dir";
+-  validity_data_search_paths[1] = "/tmp/nonexistent_validity_data_dir2";
++  const gchar **saved = data_search_paths_override ("/tmp/nonexistent_validity_data_dir",
++                                                    "/tmp/nonexistent_validity_data_dir2");
+ 
+   GError *error = NULL;
+   gboolean ok = validity_data_load_device (&store, 0x06cb, 0x009a, &error);
+@@ -6324,16 +7270,13 @@ test_data_load_device_missing (void)
+   g_assert_nonnull (error);
+   g_assert_cmpint (error->code, ==, FP_DEVICE_ERROR_DATA_NOT_FOUND);
+ 
+-  /* The message names each directory that was probed */
++  /* The message names exactly the directories that were probed */
+   g_assert_nonnull (strstr (error->message,
+-                            "/tmp/nonexistent_validity_data_dir/06cb_009a"));
+-  g_assert_nonnull (strstr (error->message,
+-                            "/tmp/nonexistent_validity_data_dir2/06cb_009a"));
++                            "(looked for /tmp/nonexistent_validity_data_dir/06cb_009a, "
++                            "/tmp/nonexistent_validity_data_dir2/06cb_009a)."));
+   g_error_free (error);
+ 
+-  /* Restore */
+-  validity_data_search_paths[0] = saved0;
+-  validity_data_search_paths[1] = saved1;
++  data_search_paths_restore (saved);
+ 
+   validity_data_store_free (&store);
+ }
+@@ -6355,10 +7298,7 @@ test_data_load_device_missing_init (void)
+   ValidityDataStore store;
+   validity_data_store_init (&store);
+ 
+-  const gchar *saved0 = validity_data_search_paths[0];
+-  const gchar *saved1 = validity_data_search_paths[1];
+-  validity_data_search_paths[0] = tmpdir;
+-  validity_data_search_paths[1] = NULL;
++  const gchar **saved = data_search_paths_override (tmpdir, NULL);
+ 
+   GError *error = NULL;
+   gboolean ok = validity_data_load_device (&store, 0x06cb, 0x009a, &error);
+@@ -6369,8 +7309,7 @@ test_data_load_device_missing_init (void)
+   g_assert_nonnull (strstr (error->message, devdir));
+   g_error_free (error);
+ 
+-  validity_data_search_paths[0] = saved0;
+-  validity_data_search_paths[1] = saved1;
++  data_search_paths_restore (saved);
+ 
+   validity_data_store_free (&store);
+   g_rmdir (devdir);
+@@ -6404,10 +7343,7 @@ test_data_load_device_valid (void)
+   ValidityDataStore store;
+   validity_data_store_init (&store);
+ 
+-  const gchar *saved0 = validity_data_search_paths[0];
+-  const gchar *saved1 = validity_data_search_paths[1];
+-  validity_data_search_paths[0] = tmpdir;
+-  validity_data_search_paths[1] = NULL;
++  const gchar **saved = data_search_paths_override (tmpdir, NULL);
+ 
+   GError *error = NULL;
+   gboolean ok = validity_data_load_device (&store, 0x06cb, 0x009a, &error);
+@@ -6436,8 +7372,7 @@ test_data_load_device_valid (void)
+   g_assert_null (reset);
+   g_assert_cmpuint (len, ==, 0);
+ 
+-  validity_data_search_paths[0] = saved0;
+-  validity_data_search_paths[1] = saved1;
++  data_search_paths_restore (saved);
+ 
+   validity_data_store_free (&store);
+   g_unlink (init_path);
+@@ -6456,10 +7391,8 @@ test_data_load_common_missing (void)
+ 
+   validity_data_store_init (&store);
+ 
+-  const gchar *saved0 = validity_data_search_paths[0];
+-  const gchar *saved1 = validity_data_search_paths[1];
+-  validity_data_search_paths[0] = "/tmp/nonexistent_validity_common_dir";
+-  validity_data_search_paths[1] = "/tmp/nonexistent_validity_common_dir2";
++  const gchar **saved = data_search_paths_override ("/tmp/nonexistent_validity_common_dir",
++                                                    "/tmp/nonexistent_validity_common_dir2");
+ 
+   GError *error = NULL;
+   gboolean ok = validity_data_load_common (&store, &error);
+@@ -6468,16 +7401,14 @@ test_data_load_common_missing (void)
+   g_assert_nonnull (error);
+   g_assert_cmpint (error->code, ==, FP_DEVICE_ERROR_DATA_NOT_FOUND);
+ 
+-  /* The message names the file and each search path */
++  /* The message names the file and exactly the paths that were searched */
+   g_assert_nonnull (strstr (error->message, "partition_sig_standard.bin"));
+   g_assert_nonnull (strstr (error->message,
+-                            "/tmp/nonexistent_validity_common_dir,"));
+-  g_assert_nonnull (strstr (error->message,
+-                            "/tmp/nonexistent_validity_common_dir2"));
++                            "(looked in /tmp/nonexistent_validity_common_dir, "
++                            "/tmp/nonexistent_validity_common_dir2)."));
+   g_error_free (error);
+ 
+-  validity_data_search_paths[0] = saved0;
+-  validity_data_search_paths[1] = saved1;
++  data_search_paths_restore (saved);
+ 
+   validity_data_store_free (&store);
+ }
+@@ -6520,10 +7451,7 @@ test_data_load_common_valid (void)
+   ValidityDataStore store;
+   validity_data_store_init (&store);
+ 
+-  const gchar *saved0 = validity_data_search_paths[0];
+-  const gchar *saved1 = validity_data_search_paths[1];
+-  validity_data_search_paths[0] = tmpdir;
+-  validity_data_search_paths[1] = NULL;
++  const gchar **saved = data_search_paths_override (tmpdir, NULL);
+ 
+   GError *error = NULL;
+   gboolean ok = validity_data_load_common (&store, &error);
+@@ -6541,8 +7469,7 @@ test_data_load_common_valid (void)
+       g_assert_cmpuint (data[0], ==, files[i].marker);
+     }
+ 
+-  validity_data_search_paths[0] = saved0;
+-  validity_data_search_paths[1] = saved1;
++  data_search_paths_restore (saved);
+ 
+   /* Cleanup */
+   validity_data_store_free (&store);
+@@ -6616,10 +7543,7 @@ test_data_enroll_dbe_loaded (void)
+   FpiDeviceValidity dev = { 0 };
+   validity_data_store_init (&dev.device_data);
+ 
+-  const gchar *saved0 = validity_data_search_paths[0];
+-  const gchar *saved1 = validity_data_search_paths[1];
+-  validity_data_search_paths[0] = tmpdir;
+-  validity_data_search_paths[1] = NULL;
++  const gchar **saved = data_search_paths_override (tmpdir, NULL);
+ 
+   GError *error = NULL;
+   gboolean ok = validity_data_load_device (&dev.device_data,
+@@ -6639,8 +7563,7 @@ test_data_enroll_dbe_loaded (void)
+   g_assert_nonnull (fwe);
+   g_assert_cmpuint (len, ==, sizeof (dbe_data));
+ 
+-  validity_data_search_paths[0] = saved0;
+-  validity_data_search_paths[1] = saved1;
++  data_search_paths_restore (saved);
+ 
+   validity_data_store_free (&dev.device_data);
+   g_unlink (init_path);
+@@ -6673,10 +7596,7 @@ test_data_load_device_corrupt (void)
+   ValidityDataStore store;
+   validity_data_store_init (&store);
+ 
+-  const gchar *saved0 = validity_data_search_paths[0];
+-  const gchar *saved1 = validity_data_search_paths[1];
+-  validity_data_search_paths[0] = tmpdir;
+-  validity_data_search_paths[1] = NULL;
++  const gchar **saved = data_search_paths_override (tmpdir, NULL);
+ 
+   GError *error = NULL;
+   gboolean ok = validity_data_load_device (&store, 0x06cb, 0x009a, &error);
+@@ -6687,8 +7607,7 @@ test_data_load_device_corrupt (void)
+   g_assert_cmpint (error->code, ==, FP_DEVICE_ERROR_DATA_INVALID);
+   g_error_free (error);
+ 
+-  validity_data_search_paths[0] = saved0;
+-  validity_data_search_paths[1] = saved1;
++  data_search_paths_restore (saved);
+ 
+   validity_data_store_free (&store);
+   g_unlink (init_path);
+@@ -6796,6 +7715,14 @@ main (int argc, char *argv[])
                     test_fw_info_parse_present);
    g_test_add_func ("/validity/fwext/fw-info/parse-absent",
                     test_fw_info_parse_absent);
@@ -2324,11 +2928,12 @@ index 3bb5d26..3fe5540 100644
    g_test_add_func ("/validity/fwext/fw-info/parse-unknown-status",
                     test_fw_info_parse_unknown_status);
    g_test_add_func ("/validity/fwext/fw-info/parse-truncated",
-@@ -6923,6 +7765,20 @@ main (int argc, char *argv[])
+@@ -6923,6 +7850,21 @@ main (int argc, char *argv[])
                     test_gallery_match_empty);
    g_test_add_func ("/validity/verify/user_get_id",
                     test_user_get_id);
 +  g_test_add_func ("/validity/verify/capture_status", test_verify_capture_status);
++  g_test_add_func ("/validity/verify/rearm_delay", test_verify_rearm_delay);
 +  g_test_add_func ("/validity/verify/capture_cache", test_verify_capture_cache);
 +  g_test_add_data_func ("/validity/verify/capture_retry_api",
 +                        GUINT_TO_POINTER (VALIDITY_VERIFY_CAPTURE_RETRY),
@@ -2345,7 +2950,16 @@ index 3bb5d26..3fe5540 100644
    g_test_add_func ("/validity/verify/match_decide_verify",
                     test_match_decide_verify);
    g_test_add_func ("/validity/verify/match_decide_identify",
-@@ -6968,6 +7824,15 @@ main (int argc, char *argv[])
+@@ -6945,6 +7887,8 @@ main (int argc, char *argv[])
+                    test_delete_find_finger_no_correlation);
+   g_test_add_func ("/validity/delete/owner_is_empty",
+                    test_delete_owner_is_empty);
++  g_test_add_func ("/validity/delete/may_reclaim",
++                   test_delete_may_reclaim);
+ 
+   /* R4: struct field separation */
+   g_test_add_func ("/validity/verify/struct_separate_fields",
+@@ -6968,6 +7912,16 @@ main (int argc, char *argv[])
    g_test_add_func ("/validity/recovery/classify_error",
                     test_classify_error);
  
@@ -2353,6 +2967,7 @@ index 3bb5d26..3fe5540 100644
 +  g_test_add_func ("/validity/cancel/identify-match-wait", test_cancel_identify_match_wait);
 +  g_test_add_func ("/validity/cancel/enroll-capture-wait", test_cancel_enroll_capture_wait);
 +  g_test_add_func ("/validity/cancel/enroll-pending-write", test_cancel_enroll_pending_write);
++  g_test_add_func ("/validity/cancel/enroll-after-commit", test_cancel_enroll_after_commit);
 +  g_test_add_func ("/validity/cancel/between-states", test_cancel_between_states);
 +  g_test_add_func ("/validity/cancel/cleanup-failures", test_cancel_cleanup_failures);
 +  g_test_add_func ("/validity/cancel/during-command-error", test_cancel_during_command_error);
@@ -2361,7 +2976,7 @@ index 3bb5d26..3fe5540 100644
  
    /* TLS tests */
  
-@@ -7025,6 +7890,18 @@ main (int argc, char *argv[])
+@@ -7025,6 +7979,18 @@ main (int argc, char *argv[])
    g_test_add_func ("/validity/pair/classify-tls-flash/truncated",
                     test_pair_classify_truncated);
    g_test_add_func ("/validity/pair/decide", test_pair_decide);
@@ -2380,3 +2995,12 @@ index 3bb5d26..3fe5540 100644
    g_test_add_func ("/validity/pair/serialize-partition",
                     test_serialize_partition);
    g_test_add_func ("/validity/pair/make-cert-size",
+diff --git a/tests/validity/custom.pcapng b/tests/validity/custom.pcapng
+index 7cfeab77d5466215a6fb26e3883d9bd6d8891574..a796b7d62e0a53bcd34def59c364a55ab85d7c33 100644
+GIT binary patch
+delta 28
+kcmZ2rw7_VC3m?-4mdW!N#Wu(A?cw6sz{0?g!oa`)0Ea>cr~m)}
+
+delta 28
+kcmZ2rw7_VC3m?;ZmdW!N#Wu(A?cw5B&%(fv!oa`)0EZ?ArT_o{
+

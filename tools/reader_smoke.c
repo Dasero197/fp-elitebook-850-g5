@@ -4,18 +4,32 @@
 /* Inspect and repeatedly open/close one native reader; no template mutation API. */
 #include <libfprint/fprint.h>
 #include <glib.h>
+#include <errno.h>
 #include <stdlib.h>
 
 int
 main (int argc, char **argv)
 {
-  guint cycles = argc > 1 ? (guint) atoi (argv[1]) : 3;
-  g_autoptr(FpContext) context = fp_context_new ();
-  GPtrArray *devices = fp_context_get_devices (context);
+  guint cycles = 3;
+  g_autoptr(FpContext) context = NULL;
+  GPtrArray *devices;
   FpDevice *device = NULL;
 
-  if (cycles < 1 || cycles > 10)
+  if (argc > 2)
     return 2;
+  if (argc == 2)
+    {
+      char *end;
+      gulong value;
+
+      errno = 0;
+      value = strtoul (argv[1], &end, 10);
+      if (errno || *end || end == argv[1] || value < 1 || value > 10)
+        return 2;
+      cycles = value;
+    }
+  context = fp_context_new ();
+  devices = fp_context_get_devices (context);
   for (guint i = 0; i < devices->len; i++)
     {
       FpDevice *candidate = g_ptr_array_index (devices, i);

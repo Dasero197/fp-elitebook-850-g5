@@ -94,6 +94,34 @@ def file_offset_to_va(data, offset, length):
     raise ValueError("Selected bytes are outside file-backed PE sections")
 
 
+def extraction_valid(extracted, meta):
+    """Accept an extraction only when both pinned artifacts verify, not merely exist."""
+    driver_dir = extracted / "src/driver/INF/x64"
+    try:
+        checked_read(driver_dir / FIRMWARE_NAME, FIRMWARE_SHA256)
+        checked_read(driver_dir / "synaWudfBioUsb.dll", meta["driver_sha256"])
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def extract(exe, extracted, meta):
+    """Extract beside the destination and rename after success; an interrupted 7z leaves nothing."""
+    archiver = shutil.which("7z") or shutil.which("7zz")
+    if archiver is None:
+        raise RuntimeError("Install 7zip (7z or 7zz) to extract the SoftPaq without running it")
+    staging = extracted.with_name(extracted.name + ".extracting")
+    shutil.rmtree(staging, ignore_errors=True)
+    try:
+        subprocess.run([archiver, "x", "-y", f"-o{staging}", str(exe)], check=True)
+        if not extraction_valid(staging, meta):
+            raise ValueError(f"Extracted {exe.name} does not contain the pinned artifacts")
+        shutil.rmtree(extracted, ignore_errors=True)
+        staging.rename(extracted)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+
 def fetch(package):
     meta = PACKAGES[package]
     destination = ROOT / "artifacts/hp"
@@ -125,11 +153,8 @@ def fetch(package):
             with urllib.request.urlopen(base + "." + suffix, timeout=60) as response:
                 path.write_bytes(response.read())
     extracted = destination / package
-    if not (extracted / "src/driver/INF/x64" / FIRMWARE_NAME).exists():
-        archiver = shutil.which("7z") or shutil.which("7zz")
-        if archiver is None:
-            raise RuntimeError("Install 7zip (7z or 7zz) to extract the SoftPaq without running it")
-        subprocess.run([archiver, "x", "-y", f"-o{extracted}", str(exe)], check=True)
+    if not extraction_valid(extracted, meta):
+        extract(exe, extracted, meta)
     return analyze(package)
 
 
