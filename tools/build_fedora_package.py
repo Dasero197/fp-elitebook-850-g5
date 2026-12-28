@@ -47,7 +47,7 @@ Version: {VERSION}
 Release: 1%{{?dist}}
 Summary: {SUMMARY}
 License: LGPL-2.1-or-later
-URL: https://github.com/saatvik333/fp-840G5
+URL: https://github.com/Dasero197/fp-elitebook-850-g5
 Packager: {MAINTAINER}
 Requires: fprintd >= 1.94.5
 

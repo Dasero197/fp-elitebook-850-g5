@@ -129,7 +129,7 @@ class GitSourceTests(unittest.TestCase):
 
 
 class ReleasePackageTests(unittest.TestCase):
-    name = "fp840g5-native_0.1.0_amd64.deb"
+    name = "fp-elitebook-850-g5-native_0.1.0_amd64.deb"
 
     def setUp(self):
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -147,23 +147,23 @@ class ReleasePackageTests(unittest.TestCase):
 
     def tools(self, manifest):
         files = {
-            "./opt/fp-840g5/lib/libfprint-2.so.2.0.0": b"ELF test fixture",
-            "./opt/fp-840g5/lib/preserve-prints.so": b"ELF test fixture",
-            "./opt/fp-840g5/share/fp840g5/fprintd.conf": b"[Service]\n",
-            "./opt/fp-840g5/share/fp840g5/preserve-existing.conf": b"[Service]\n",
+            "./opt/fp-elitebook-850-g5/lib/libfprint-2.so.2.0.0": b"ELF test fixture",
+            "./opt/fp-elitebook-850-g5/lib/preserve-prints.so": b"ELF test fixture",
+            "./opt/fp-elitebook-850-g5/share/fp-elitebook-850-g5/fprintd.conf": b"[Service]\n",
+            "./opt/fp-elitebook-850-g5/share/fp-elitebook-850-g5/preserve-existing.conf": b"[Service]\n",
         }
         if manifest is not None:
-            files["./usr/share/doc/fp840g5-native/manifest.json"] = json.dumps(manifest).encode()
+            files["./usr/share/doc/fp-elitebook-850-g5-native/manifest.json"] = json.dumps(manifest).encode()
         payload = tar(files)
 
         def check_output(command, **kwargs):
             if command[0] == "dpkg-deb":
-                control = tar({"./control": b"Package: fp840g5-native\n"})
+                control = tar({"./control": b"Package: fp-elitebook-850-g5-native\n"})
                 return {"--ctrl-tarfile": control, "--fsys-tarfile": payload}[command[1]]
             if command[0] == "rpm2archive":
                 return payload
             # rpm --query: no scriptlets, and only the package's own provides.
-            return "fp840g5-native = 0.1.0-1.fc45\n" if "--provides" in command else ""
+            return "fp-elitebook-850-g5-native = 0.1.0-1.fc45\n" if "--provides" in command else ""
 
         return patch.object(subprocess, "check_output", side_effect=check_output)
 
@@ -197,7 +197,7 @@ class ReleasePackageTests(unittest.TestCase):
 
 
 class RpmReleasePackageTests(ReleasePackageTests):
-    name = "fp840g5-native-0.1.0.fc45.x86_64.rpm"
+    name = "fp-elitebook-850-g5-native-0.1.0.fc45.x86_64.rpm"
 
 
 class ReleaseArgumentTests(unittest.TestCase):
@@ -214,9 +214,9 @@ class ReleaseArgumentTests(unittest.TestCase):
         git.assert_not_called()
 
     def test_duplicate_or_unportable_package_names_refused_before_any_work(self):
-        deb, rpm = "fp840g5-native_0.1.0_amd64.deb", "fp840g5-native-0.1.0.fc45.x86_64.rpm"
+        deb, rpm = "fp-elitebook-850-g5-native_0.1.0_amd64.deb", "fp-elitebook-850-g5-native-0.1.0.fc45.x86_64.rpm"
         self.main(deb, f"other/{deb}")
-        self.main(deb, "fp840g5-native-0.1.0~alpha1.fc45.x86_64.rpm")
+        self.main(deb, "fp-elitebook-850-g5-native-0.1.0~alpha1.fc45.x86_64.rpm")
         self.main(rpm, rpm)
 
 

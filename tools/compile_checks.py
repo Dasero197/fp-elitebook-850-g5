@@ -137,7 +137,7 @@ def main():
     guard_env = dict(
         os.environ, LD_PRELOAD=str(ROOT / "build/preserve-prints.so"), G_DEBUG="fatal-criticals"
     )
-    guard_env.pop("FP840G5_ALLOW_NATIVE_PRINT_DELETE", None)
+    guard_env.pop("FPELITEBOOK850G5_ALLOW_NATIVE_PRINT_DELETE", None)
     subprocess.run([ROOT / "build/check-preserve-prints"], env=guard_env, check=True, timeout=10)
     run(
         [
@@ -170,7 +170,7 @@ def main():
     )
     policy_env = dict(
         guard_env,
-        FP840G5_ALLOW_NATIVE_PRINT_DELETE="1",
+        FPELITEBOOK850G5_ALLOW_NATIVE_PRINT_DELETE="1",
         LD_PRELOAD=guard_env["LD_PRELOAD"] + ":" + str(ROOT / "build/mock-print-deletes.so"),
     )
     subprocess.run(

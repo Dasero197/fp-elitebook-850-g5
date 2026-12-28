@@ -138,11 +138,11 @@ def main():
             package.with_name(package.name + ".sha256"), output / (binary.name + ".sha256")
         )
         binaries.append(binary)
-    archive_path = output / f"fp840g5-native-{version}-source.tar.gz"
+    archive_path = output / f"fp-elitebook-850-g5-native-{version}-source.tar.gz"
     with tempfile.TemporaryDirectory(
         prefix="corresponding-source-", dir=ROOT / "build"
     ) as temporary:
-        tree = Path(temporary) / f"fp840g5-native-{version}"
+        tree = Path(temporary) / f"fp-elitebook-850-g5-native-{version}"
         tree.mkdir()
         extract_git(ROOT, tree)
         native = tree / "libfprint"
@@ -177,7 +177,7 @@ def main():
             "generated locally; no captured fingerprint image is redistributed.\n\n"
             "Install README development prerequisites, then build from this directory:\n\n"
             "```bash\npython3 tools/generate_test_fixture.py\n"
-            "meson setup build/included libfprint --prefix=/opt/fp-840g5 --libdir=lib "
+            "meson setup build/included libfprint --prefix=/opt/fp-elitebook-850-g5 --libdir=lib "
             "--buildtype=release -Ddrivers=validity,virtual_image,virtual_device,virtual_device_storage "
             "-Ddoc=false -Dintrospection=false "
             "-Dgtk-examples=false -Dinstalled-tests=false -Dudev_rules=disabled -Dudev_hwdb=disabled\n"

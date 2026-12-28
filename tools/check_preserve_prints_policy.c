@@ -205,15 +205,15 @@ test_exact_opt_in (void)
 {
   if (g_test_subprocess ())
     {
-      const gchar *mode = g_getenv ("FP840G5_GUARD_TEST_MODE");
+      const gchar *mode = g_getenv ("FPELITEBOOK850G5_GUARD_TEST_MODE");
       g_autoptr(FpPrint) print = make_print ("FP1-20261013-8-0123ABCD-lab",
                                             FP_FINGER_RIGHT_MIDDLE, TRUE, "validity");
       g_autoptr(GError) error = NULL;
 
       if (g_strcmp0 (mode, "unset") == 0)
-        g_unsetenv ("FP840G5_ALLOW_NATIVE_PRINT_DELETE");
+        g_unsetenv ("FPELITEBOOK850G5_ALLOW_NATIVE_PRINT_DELETE");
       else
-        g_setenv ("FP840G5_ALLOW_NATIVE_PRINT_DELETE", mode, TRUE);
+        g_setenv ("FPELITEBOOK850G5_ALLOW_NATIVE_PRINT_DELETE", mode, TRUE);
       mock_print_deletes_reset (FALSE);
       g_assert_false (fp_device_delete_print_sync (NULL, print, NULL, &error));
       g_assert_error (error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_NOT_SUPPORTED);
@@ -226,7 +226,7 @@ test_exact_opt_in (void)
     {
       g_auto(GStrv) envp = g_get_environ ();
 
-      envp = g_environ_setenv (envp, "FP840G5_GUARD_TEST_MODE", modes[i], TRUE);
+      envp = g_environ_setenv (envp, "FPELITEBOOK850G5_GUARD_TEST_MODE", modes[i], TRUE);
       g_test_trap_subprocess_with_envp (NULL, (const gchar * const *) envp,
                                       5 * G_USEC_PER_SEC, G_TEST_SUBPROCESS_DEFAULT);
       g_test_trap_assert_passed ();
@@ -237,7 +237,7 @@ int
 main (int argc, char **argv)
 {
   g_test_init (&argc, &argv, NULL);
-  g_assert_cmpstr (g_getenv ("FP840G5_ALLOW_NATIVE_PRINT_DELETE"), ==, "1");
+  g_assert_cmpstr (g_getenv ("FPELITEBOOK850G5_ALLOW_NATIVE_PRINT_DELETE"), ==, "1");
   g_test_add_func ("/preservation/mode/exact-opt-in", test_exact_opt_in);
   g_test_add_func ("/preservation/native-identities", test_native_identities);
   g_test_add_func ("/preservation/foreign-and-malformed", test_foreign_and_malformed_identities);

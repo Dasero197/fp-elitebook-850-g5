@@ -19,10 +19,10 @@ from pathlib import Path
 from make_release import source_delta
 
 ROOT = Path(__file__).resolve().parents[1]
-PREFIX = Path("/opt/fp-840g5")
-PACKAGE = "fp840g5-native"
+PREFIX = Path("/opt/fp-elitebook-850-g5")
+PACKAGE = "fp-elitebook-850-g5-native"
 MAINTAINER = "Saatvik Sharma <75624562+saatvik333@users.noreply.github.com>"
-SUMMARY = "Locally built native driver for HP EliteBook 840 G5"
+SUMMARY = "Locally built native driver for HP EliteBook 850 G5"
 DESCRIPTION = "Open-source private libfprint and preservation guard; vendor data is separate."
 RELEASE = (ROOT / "VERSION").read_text().strip()
 if not re.fullmatch(r"\d+\.\d+\.\d+(?:-alpha\.\d+)?", RELEASE):
@@ -145,21 +145,21 @@ def stage(working, commit, patch_sha256):
     shutil.copy2(PATCH, doc / PATCH.name)
     # Outside /usr/share/doc so dpkg path-exclude rules and rpm --nodocs cannot
     # drop what the installer needs.
-    dropins = installed / "share/fp840g5"
+    dropins = installed / "share/fp-elitebook-850-g5"
     dropins.mkdir(parents=True)
     (dropins / "fprintd.conf").write_text(
-        "[Service]\nEnvironment=LD_LIBRARY_PATH=/opt/fp-840g5/lib\n"
+        "[Service]\nEnvironment=LD_LIBRARY_PATH=/opt/fp-elitebook-850-g5/lib\n"
         "Environment=FP_DRIVERS_ALLOWLIST=validity\n"
         "UnsetEnvironment=FP_DEVICE_EMULATION G_MESSAGES_DEBUG\n"
     )
     (dropins / "preserve-existing.conf").write_text(
-        "[Service]\nEnvironment=LD_PRELOAD=/opt/fp-840g5/lib/preserve-prints.so\n"
-        "Environment=FP840G5_ALLOW_NATIVE_PRINT_DELETE=1\n"
+        "[Service]\nEnvironment=LD_PRELOAD=/opt/fp-elitebook-850-g5/lib/preserve-prints.so\n"
+        "Environment=FPELITEBOOK850G5_ALLOW_NATIVE_PRINT_DELETE=1\n"
     )
     (doc / "README").write_text(
-        "Experimental native driver for HP EliteBook 840 G5 / 138a:00ab.\n"
+        "Experimental native driver for HP EliteBook 850 G5 / 138a:00ab.\n"
         "Installing the archive does not change service or PAM configuration.\n"
-        f"The supplied {PREFIX}/share/fp840g5/fprintd.conf can activate the private\n"
+        f"The supplied {PREFIX}/share/fp-elitebook-850-g5/fprintd.conf can activate the private\n"
         "library after hardware checks. preserve-existing.conf beside it permits\n"
         "native print management and protects foreign records.\n"
         "No vendor firmware/data, user templates or pairing material are included.\n"

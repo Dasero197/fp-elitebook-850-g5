@@ -13,14 +13,14 @@ import tarfile
 from pathlib import Path, PurePosixPath
 
 FORBIDDEN_SUFFIXES = {".bin", ".xpfwext", ".exe", ".dll", ".pem", ".key", ".pcap", ".pcapng"}
-ALLOWED_ROOTS = ("opt/fp-840g5/", "usr/share/doc/fp840g5-native/")
+ALLOWED_ROOTS = ("opt/fp-elitebook-850-g5/", "usr/share/doc/fp-elitebook-850-g5-native/")
 # The installer copies these into fprintd's drop-in directory; they live under the
 # private prefix because dpkg path-exclude rules and rpm --nodocs drop /usr/share/doc.
 SERVICE_DROPINS = (
-    "opt/fp-840g5/share/fp840g5/fprintd.conf",
-    "opt/fp-840g5/share/fp840g5/preserve-existing.conf",
+    "opt/fp-elitebook-850-g5/share/fp-elitebook-850-g5/fprintd.conf",
+    "opt/fp-elitebook-850-g5/share/fp-elitebook-850-g5/preserve-existing.conf",
 )
-MANIFEST = "usr/share/doc/fp840g5-native/manifest.json"
+MANIFEST = "usr/share/doc/fp-elitebook-850-g5-native/manifest.json"
 
 
 def audit_data(archive):
@@ -34,11 +34,11 @@ def audit_data(archive):
             if member.isdir():
                 ancestors = {
                     "opt",
-                    "opt/fp-840g5",
+                    "opt/fp-elitebook-850-g5",
                     "usr",
                     "usr/share",
                     "usr/share/doc",
-                    "usr/share/doc/fp840g5-native",
+                    "usr/share/doc/fp-elitebook-850-g5-native",
                     ".",
                 }
                 if name not in ancestors and not name.startswith(ALLOWED_ROOTS):

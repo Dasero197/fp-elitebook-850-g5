@@ -162,3 +162,14 @@ python3 -m unittest discover -s tests -v
 Read [CONTRIBUTING.md](CONTRIBUTING.md), [host-driver findings](docs/firmware.md),
 [source pins](sources.lock.json), and [the patch](patches/libfprint-hp840g5.patch).
 Project code is **LGPL-2.1-or-later**; vendor software retains its own terms.
+
+## Fedora 45 / HP EliteBook 850 G5
+
+This fork has been tested on an HP EliteBook 850 G5 running Fedora 45.
+
+- [Installation guide](docs/fedora-45-850g5-install.md)
+- [Hardware validation report](docs/fedora-45-850g5-validation.md)
+- [Noctalia 5.8.0 PAM configuration](docs/noctalia-fedora.md)
+
+The inherited 840 G5 / Ubuntu instructions above are upstream history.
+Use the Fedora 45 / 850 G5 documents for this fork's tested configuration.

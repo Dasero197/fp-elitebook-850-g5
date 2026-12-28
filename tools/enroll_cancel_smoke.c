@@ -83,7 +83,7 @@ main (void)
       g_cancellable_reset (cancellable);
       g_clear_object (&template);
       template = g_object_ref_sink (fp_print_new (device));
-      fp_print_set_username (template, "fp-840g5-cancellation-test");
+      fp_print_set_username (template, "fp-elitebook-850-g5-cancellation-test");
       fp_print_set_finger (template, FP_FINGER_UNKNOWN);
       fp_device_enroll (device, template, cancellable, NULL, NULL, NULL, enrolled, &result);
       guint timer = g_timeout_add (2000, cancel_enroll, cancellable);
