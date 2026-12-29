@@ -17,10 +17,10 @@ SPEC.loader.exec_module(audit)
 
 def fixture(extra=None, missing=()):
     files = {
-        "./opt/fp-840g5/lib/libfprint-2.so.2.0.0": b"ELF test fixture",
-        "./opt/fp-840g5/lib/preserve-prints.so": b"ELF test fixture",
-        "./opt/fp-840g5/share/fp840g5/fprintd.conf": b"[Service]\n",
-        "./opt/fp-840g5/share/fp840g5/preserve-existing.conf": b"[Service]\n",
+        "./opt/fp-elitebook-850-g5/lib/libfprint-2.so.2.0.0": b"ELF test fixture",
+        "./opt/fp-elitebook-850-g5/lib/preserve-prints.so": b"ELF test fixture",
+        "./opt/fp-elitebook-850-g5/share/fp-elitebook-850-g5/fprintd.conf": b"[Service]\n",
+        "./opt/fp-elitebook-850-g5/share/fp-elitebook-850-g5/preserve-existing.conf": b"[Service]\n",
     }
     for name in missing:
         del files[name]
@@ -41,18 +41,18 @@ class PackagePublicationTests(unittest.TestCase):
 
     def test_service_dropins_required_under_private_prefix(self):
         for name in (
-            "./opt/fp-840g5/share/fp840g5/fprintd.conf",
-            "./opt/fp-840g5/share/fp840g5/preserve-existing.conf",
+            "./opt/fp-elitebook-850-g5/share/fp-elitebook-850-g5/fprintd.conf",
+            "./opt/fp-elitebook-850-g5/share/fp-elitebook-850-g5/preserve-existing.conf",
         ):
-            moved = "./usr/share/doc/fp840g5-native/" + name.rpartition("/")[2]
+            moved = "./usr/share/doc/fp-elitebook-850-g5-native/" + name.rpartition("/")[2]
             with self.subTest(name=name), self.assertRaises(ValueError):
                 audit.audit_data(fixture({moved: b"[Service]\n"}, missing=(name,)))
 
     def test_vendor_data_and_authentication_storage_rejected(self):
         for path in (
-            "./opt/fp-840g5/share/libfprint/validity/reset.bin",
-            "./opt/fp-840g5/share/libfprint/validity/data.json",
-            "./usr/share/doc/fp840g5-native/vendor.dll",
+            "./opt/fp-elitebook-850-g5/share/libfprint/validity/reset.bin",
+            "./opt/fp-elitebook-850-g5/share/libfprint/validity/data.json",
+            "./usr/share/doc/fp-elitebook-850-g5-native/vendor.dll",
             "./var/lib/fprint/user/template",
             "./home/user/key.pem",
             "../escape",
@@ -67,7 +67,7 @@ class PackagePublicationTests(unittest.TestCase):
             b"/home/example/private",
         ):
             with self.subTest(content=content), self.assertRaises(ValueError):
-                audit.audit_data(fixture({"./usr/share/doc/fp840g5-native/test": content}))
+                audit.audit_data(fixture({"./usr/share/doc/fp-elitebook-850-g5-native/test": content}))
 
     def test_control_archive_cannot_hide_activation_scripts(self):
         def control_archive(name, kind=tarfile.REGTYPE, duplicate=False):
@@ -109,10 +109,10 @@ class PackagePublicationTests(unittest.TestCase):
 class RpmPublicationTests(unittest.TestCase):
     def setUp(self):
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.package = directory / "fp840g5-native-0.1.0.fc45.x86_64.rpm"
+        self.package = directory / "fp-elitebook-850-g5-native-0.1.0.fc45.x86_64.rpm"
         self.package.write_bytes(b"rpm fixture")
         self.scripts = ""
-        self.provides = "fp840g5-native = 0.1.0-1.fc45\nfp840g5-native(x86-64) = 0.1.0-1.fc45\n"
+        self.provides = "fp-elitebook-850-g5-native = 0.1.0-1.fc45\nfp-elitebook-850-g5-native(x86-64) = 0.1.0-1.fc45\n"
         self.payload = fixture()
 
     def check_output(self, command, **kwargs):
@@ -146,9 +146,9 @@ class RpmPublicationTests(unittest.TestCase):
 
     def test_rpm_payload_follows_the_same_rules(self):
         for extra in (
-            {"./opt/fp-840g5/share/libfprint/validity/reset.bin": b"vendor"},
+            {"./opt/fp-elitebook-850-g5/share/libfprint/validity/reset.bin": b"vendor"},
             {"./usr/lib/.build-id/ab/cdef": b"link"},
-            {"./usr/share/licenses/fp840g5-native/LICENSE": b"license"},
+            {"./usr/share/licenses/fp-elitebook-850-g5-native/LICENSE": b"license"},
         ):
             self.payload = fixture(extra)
             with self.subTest(extra=extra), self.assertRaises(ValueError):

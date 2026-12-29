@@ -3,7 +3,7 @@
  */
 /* Preserve foreign chip records during fprintd storage management.
  * Default: block every delete/clear operation for lab tests.
- * FP840G5_ALLOW_NATIVE_PRINT_DELETE=1: permit individual native Validity FP1
+ * FPELITEBOOK850G5_ALLOW_NATIVE_PRINT_DELETE=1: permit individual native Validity FP1
  * prints, but keep foreign/unknown prints and whole-storage clearing blocked.
  * After deleting the last print, the driver erases the DB partition to reclaim
  * flash only when it held no other print and no other root record.
@@ -22,7 +22,7 @@ typedef gboolean (*DeletePrintSync) (FpDevice *, FpPrint *, GCancellable *, GErr
 static gboolean
 production_mode (void)
 {
-  return g_strcmp0 (g_getenv ("FP840G5_ALLOW_NATIVE_PRINT_DELETE"), "1") == 0;
+  return g_strcmp0 (g_getenv ("FPELITEBOOK850G5_ALLOW_NATIVE_PRINT_DELETE"), "1") == 0;
 }
 
 static gboolean

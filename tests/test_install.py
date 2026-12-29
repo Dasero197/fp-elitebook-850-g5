@@ -129,7 +129,7 @@ class PlatformBoundaryTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
         self.product = self.root / "product_name"
-        self.product.write_text("HP EliteBook 840 G5\n")
+        self.product.write_text("HP EliteBook 850 G5\n")
         self.usb = self.root / "usb"
         self.usb.mkdir()
         self.reader("1-2", "138a", "00ab")
@@ -146,11 +146,20 @@ class PlatformBoundaryTests(unittest.TestCase):
     def test_known_platform_allowed(self):
         self.assertEqual(self.check(), self.usb / "1-2")
 
+    def test_hp_elitebook_850_g5_allowed_with_matching_reader(self):
+        self.product.write_text("HP EliteBook 850 G5\n")
+        self.assertEqual(self.check(), self.usb / "1-2")
+
+    def test_hp_elitebook_840_g5_rejected(self):
+        self.product.write_text("HP EliteBook 840 G5\n")
+        with self.assertRaisesRegex(ValueError, "850 G5"):
+            self.check()
+
     def test_wrong_model_revision_and_multiple_readers_rejected(self):
         self.product.write_text("HP EliteBook 840 G6")
         with self.assertRaises(ValueError):
             self.check()
-        self.product.write_text("HP EliteBook 840 G5")
+        self.product.write_text("HP EliteBook 850 G5")
         (self.usb / "1-2/bcdDevice").write_text("0165")
         with self.assertRaises(ValueError):
             self.check()
@@ -222,7 +231,7 @@ class PackageBoundaryTests(unittest.TestCase):
                 },
             )
         )
-        self.identity = "fp840g5-native x86_64\n"
+        self.identity = "fp-elitebook-850-g5-native x86_64\n"
         self.commands = []
         self.enterContext(patch.object(installer, "run", side_effect=self.record))
         self.enterContext(contextlib.redirect_stdout(io.StringIO()))
@@ -238,7 +247,7 @@ class PackageBoundaryTests(unittest.TestCase):
 
     def test_fedora_package_checked_audited_and_installed_with_rpm(self):
         fedora = installer.Fedora()
-        package = self.package("fp840g5-native-0.1.0.fc45.x86_64.rpm")
+        package = self.package("fp-elitebook-850-g5-native-0.1.0.fc45.x86_64.rpm")
         self.assertEqual(installer.package_check(fedora, package), package)
         self.assertEqual(self.audited, [package, package])
         self.assertEqual(self.commands[0][:3], ("rpm", "--query", "--package"))
@@ -249,16 +258,16 @@ class PackageBoundaryTests(unittest.TestCase):
 
     def test_other_package_format_refused_before_reading_it(self):
         for distribution, name in (
-            (installer.Fedora(), "fp840g5-native_0.1.0_amd64.deb"),
-            (installer.Ubuntu(), "fp840g5-native-0.1.0.fc45.x86_64.rpm"),
+            (installer.Fedora(), "fp-elitebook-850-g5-native_0.1.0_amd64.deb"),
+            (installer.Ubuntu(), "fp-elitebook-850-g5-native-0.1.0.fc45.x86_64.rpm"),
         ):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 installer.package_check(distribution, self.package(name))
         self.assertEqual(self.audited, [])
 
     def test_wrong_rpm_name_or_architecture_refused(self):
-        package = self.package("fp840g5-native-0.1.0.fc45.x86_64.rpm")
-        for identity in ("fp840g5-native aarch64\n", "libfprint x86_64\n", ""):
+        package = self.package("fp-elitebook-850-g5-native-0.1.0.fc45.x86_64.rpm")
+        for identity in ("fp-elitebook-850-g5-native aarch64\n", "libfprint x86_64\n", ""):
             self.identity = identity
             with self.subTest(identity=identity), self.assertRaises(ValueError):
                 installer.package_check(installer.Fedora(), package)
@@ -369,12 +378,12 @@ class AuthselectTests(unittest.TestCase):
 class SELinuxTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.prefix = self.root / "opt/fp-840g5"
+        self.prefix = self.root / "opt/fp-elitebook-850-g5"
         self.dropins = self.root / "dropins"
         for path in (
             self.prefix / "lib/libfprint-2.so.2.0.0",
             self.prefix / "lib/preserve-prints.so",
-            self.prefix / "share/fp840g5/fprintd.conf",
+            self.prefix / "share/fp-elitebook-850-g5/fprintd.conf",
             self.prefix / "share/libfprint/validity/data.bin",
             *(self.dropins / name for name in installer.NAMES),
         ):
@@ -477,7 +486,7 @@ class RecoveryBoundaryTests(unittest.TestCase):
     def state(self, **fields):
         # Without "distribution", like every backup written before Fedora support.
         state = {
-            "created_by": "fp840g5-public-installer",
+            "created_by": "fp-elitebook-850-g5-public-installer",
             "pam_was_enabled": False,
             "dropins": dict.fromkeys(installer.NAMES, False),
             **fields,
@@ -581,10 +590,21 @@ class ServiceCheckTests(unittest.TestCase):
             with self.subTest(dropins=dropins):
                 installer.service_check()
 
+    def test_legacy_parent_test_service_is_rejected(self):
+        def active_status(command, **kwargs):
+            active = command[-1] == "fp-840g5-test.service"
+            return subprocess.CompletedProcess(command, 0 if active else 3)
+
+        with patch.object(
+            installer.subprocess, "run", side_effect=active_status
+        ):
+            with self.assertRaisesRegex(ValueError, "fp-840g5-test.service"):
+                installer.service_check()
+
     def test_fprintd_specific_or_local_overrides_require_review(self):
         for overrides in (
             "/etc/systemd/system/fprintd.service.d/custom.conf",
-            "/etc/systemd/system/fprintd.service.d/90-fp840g5-native.conf",
+            "/etc/systemd/system/fprintd.service.d/90-fp-elitebook-850-g5-native.conf",
             "/usr/lib/systemd/system/fprintd.service.d/vendor.conf",
             "/run/systemd/system/fprintd.service.d/runtime.conf",
             "/etc/systemd/system/service.d/global.conf",
@@ -628,7 +648,7 @@ class ServiceSelectionTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.prefix = self.root / "prefix"
-        shipped = self.prefix / "share/fp840g5"
+        shipped = self.prefix / "share/fp-elitebook-850-g5"
         shipped.mkdir(parents=True)
         (shipped / "fprintd.conf").write_text("[Service]\n# native library\n")
         (shipped / "preserve-existing.conf").write_text("[Service]\n# preservation guard\n")
@@ -706,7 +726,7 @@ class ServiceSelectionTests(unittest.TestCase):
         ):
             self.assertEqual(
                 (self.root / "dropins" / name).read_text(),
-                (self.prefix / "share/fp840g5" / source).read_text(),
+                (self.prefix / "share/fp-elitebook-850-g5" / source).read_text(),
             )
 
     def test_daemon_still_active_after_mask_refused_before_probe(self):

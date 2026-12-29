@@ -16,11 +16,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PREFIX = Path("/opt/fp-840g5")
-STATE = Path("/var/lib/fp-840g5")
+PREFIX = Path("/opt/fp-elitebook-850-g5")
+STATE = Path("/var/lib/fp-elitebook-850-g5")
 DROPINS = Path("/etc/systemd/system/fprintd.service.d")
 SERVICE_DEFAULTS = Path("/usr/lib/systemd/system/service.d")
-NAMES = ("90-fp840g5-native.conf", "91-fp840g5-preserve.conf")
+NAMES = ("90-fp-elitebook-850-g5-native.conf", "91-fp-elitebook-850-g5-preserve.conf")
 VENDOR = ROOT / "build/stage/share/libfprint/validity"
 SELINUX = Path("/sys/fs/selinux/enforce")
 OTHER_READERS = {
@@ -52,7 +52,7 @@ class Ubuntu:
     pam = Path("/etc/pam.d/common-auth")
 
     def package(self, version):
-        return ROOT / f"build/fp840g5-native_{version}_amd64.deb"
+        return ROOT / f"build/fp-elitebook-850-g5-native_{version}_amd64.deb"
 
     def host_architecture(self):
         return run("dpkg", "--print-architecture", capture=True).stdout.strip()
@@ -111,7 +111,7 @@ class Fedora:
     authselect_conf = Path("/etc/authselect/authselect.conf")
 
     def package(self, version):
-        return ROOT / f"build/fp840g5-native-{version}.fc{self.release[1]}.x86_64.rpm"
+        return ROOT / f"build/fp-elitebook-850-g5-native-{version}.fc{self.release[1]}.x86_64.rpm"
 
     def host_architecture(self):
         return run("rpm", "--eval", "%{_arch}", capture=True).stdout.strip()
@@ -191,8 +191,12 @@ def platform_check(
     product=Path("/sys/class/dmi/id/product_name"),
     usb_root=Path("/sys/bus/usb/devices"),
 ):
-    if product.read_text().strip() != "HP EliteBook 840 G5":
-        raise ValueError("This installer is restricted to HP EliteBook 840 G5")
+    detected_product = product.read_text().strip()
+    supported_products = {"HP EliteBook 850 G5"}
+    if detected_product not in supported_products:
+        raise ValueError(
+            "This installer is restricted to HP EliteBook 850 G5"
+        )
     found = []
     for node in usb_root.iterdir():
         if not (node / "idVendor").is_file() or not (node / "idProduct").is_file():
@@ -277,7 +281,7 @@ def package_check(distribution, package):
         raise ValueError(f"This distribution installs a {distribution.suffix} package")
     package = package.resolve(strict=True)
     checksum_check(package)
-    if distribution.package_identity(package) != ("fp840g5-native", distribution.architecture):
+    if distribution.package_identity(package) != ("fp-elitebook-850-g5-native", distribution.architecture):
         raise ValueError("Unexpected package name or architecture")
     audit_package(package)
     return package
@@ -292,7 +296,7 @@ def selinux_paths():
     return [
         (PREFIX / "lib/libfprint-2.so.2.0.0", "lib_t"),
         (PREFIX / "lib/preserve-prints.so", "lib_t"),
-        (PREFIX / "share/fp840g5", "usr_t"),
+        (PREFIX / "share/fp-elitebook-850-g5", "usr_t"),
         (PREFIX / "share/libfprint/validity", "usr_t"),
         *((DROPINS / name, "systemd_unit_file_t") for name in NAMES),
     ]
@@ -406,6 +410,7 @@ def service_check():
         "python-validity.service",
         "open-fprintd.service",
         "fp-840g5-test.service",
+        "fp-elitebook-850-g5-test.service",
     ):
         if subprocess.run(["systemctl", "is-active", "--quiet", name], check=False).returncode == 0:
             raise ValueError(f"{name} owns the reader; stop that stack before installing")
@@ -421,7 +426,7 @@ def backup_config(distribution):
         "distribution": distribution.release[0],
         **distribution.backup_pam(directory),
         "dropins": {},
-        "created_by": "fp840g5-public-installer",
+        "created_by": "fp-elitebook-850-g5-public-installer",
     }
     if DROPINS.is_symlink():
         raise ValueError("Unexpected symlink for the service drop-in directory")
@@ -439,7 +444,7 @@ def backup_config(distribution):
 
 def restore_config(distribution, directory):
     state = json.loads((directory / "state.json").read_text())
-    if state.get("created_by") != "fp840g5-public-installer":
+    if state.get("created_by") != "fp-elitebook-850-g5-public-installer":
         raise ValueError("Backup was not made by this installer")
     # Backups written before Fedora support were all made on Ubuntu.
     if state.get("distribution", "ubuntu") != distribution.release[0]:
@@ -528,7 +533,7 @@ def install(distribution, package, no_pam):
             os.chown(path, 0, 0)
         DROPINS.mkdir(parents=True, exist_ok=True)
         changed = True
-        document = PREFIX / "share/fp840g5"
+        document = PREFIX / "share/fp-elitebook-850-g5"
         for source, name in zip(("fprintd.conf", "preserve-existing.conf"), NAMES, strict=True):
             shutil.copy2(document / source, DROPINS / name)
             (DROPINS / name).chmod(0o644)
