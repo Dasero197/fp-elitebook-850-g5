@@ -12,7 +12,6 @@ from pathlib import Path
 from audit_package import audit_package
 from package_build import (
     DESCRIPTION,
-    MAINTAINER,
     PACKAGE,
     PREFIX,
     RELEASE,
@@ -48,7 +47,6 @@ Release: 1%{{?dist}}
 Summary: {SUMMARY}
 License: LGPL-2.1-or-later
 URL: https://github.com/Dasero197/fp-elitebook-850-g5
-Packager: {MAINTAINER}
 Requires: fprintd >= 1.94.5
 
 %description

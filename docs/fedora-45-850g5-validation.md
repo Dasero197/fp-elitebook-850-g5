@@ -29,7 +29,7 @@ It did not read a serial number, factory-reset the sensor or upload firmware.
 | Preservation guard | Four deletion entry points blocked by the guard check |
 | Preservation policy tests | 6 passed |
 | Fedora RPM native unit suites | 4 passed, 0 failed |
-| Python suite | 99 passed, 1 skipped |
+| Python suite | 104 passed, 0 skipped |
 | RPM construction and audit | Passed |
 | Installer `--check` | Passed |
 

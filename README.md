@@ -1,21 +1,25 @@
-# HP EliteBook 840 G5 fingerprint support for Linux
+# HP EliteBook 850 G5 fingerprint support on Fedora 45
 
 Experimental native **libfprint + fprintd** support for the **138a:00ab** Validity
-reader. Enrollment, matching, wrong-finger rejection, cancellation, fresh `sudo`
-authentication and GNOME screen unlock passed on an Ubuntu 26.04.1 EliteBook 840 G5.
+reader on an HP EliteBook 850 G5 running Fedora 45 x86_64. On one physical machine,
+enrollment, verification, reboot persistence, and fingerprint/password unlock
+through Noctalia 5.8.0 were validated. Other 850 G5 units and reader revisions
+remain untested.
 
-This project builds on the native Validity/VCSFW driver in
+**Current fork documentation:**
+- [Fedora 45 installation guide](docs/fedora-45-850g5-install.md)
+- [850 G5 hardware validation report](docs/fedora-45-850g5-validation.md)
+- [Noctalia 5.8.0 PAM configuration](docs/noctalia-fedora.md)
+
+This fork builds on the native Validity/VCSFW driver in
 [libfprint !626](https://gitlab.freedesktop.org/libfprint/libfprint/-/merge_requests/626),
 with HP-specific fixes, reproducible builds and a preservation guard.
 [NOTICE.md](NOTICE.md) credits the upstream work. It uses the distribution's normal
 fingerprint stack; python-validity and replacement fprintd daemons are not installed.
 
-**alpha.4** adds **Fedora 45** packaging and installer support (build-tested in
-containers; not yet run on EliteBook hardware). **alpha.3** added capture
-readiness/presence feedback, poor-capture retries, cached capture commands and
-immediate re-arming after the sensor's no-finger window, so short taps are not
-missed; it was retested on the EliteBook under Ubuntu: fresh enrollment, matching,
-wrong-finger rejection, identification and GNOME Fingerprint Login worked. See the
+This fork adds the Fedora 45 RPM and installer path for the EliteBook 850 G5.
+The hardware validation results are documented in the report linked above.
+The inherited capture-readiness, retry and performance work is described in the
 [code and performance review](docs/performance.md).
 
 **Project code is open source; HP firmware remains proprietary.** The Windows host
@@ -23,7 +27,13 @@ driver and firmware-container format were analyzed. The firmware payload remains
 encrypted and was not decrypted/decompiled. Vendor payloads are obtained separately
 on your computer and excluded from Git and public packages. See [licensing](docs/licensing.md).
 
-## Validated installation target
+## Upstream validation and installation history: HP EliteBook 840 G5 / Ubuntu
+
+The table and legacy instructions through the "Contribute" section below
+preserve the original upstream documentation. They are retained for historical
+context and are not the installation procedure for this fork. Use the Fedora
+45 / 850 G5 guides linked at the top of this README for the current configuration.
+
 
 | Requirement | Value |
 | --- | --- |

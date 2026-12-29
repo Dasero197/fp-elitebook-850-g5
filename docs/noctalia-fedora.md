@@ -66,16 +66,70 @@ First verify that the current PAM stack has the expected single line and that
 the backup does not already exist. Do not overwrite an existing backup.
 
 ```bash
-if [ -e /etc/pam.d/login.before-noctalia-fingerprint ]; then
-  echo 'Backup already exists; inspect it before proceeding.'
+set -euo pipefail
+
+PAM_FILE=/etc/pam.d/login
+BACKUP=/etc/pam.d/login.before-noctalia-fingerprint
+EXPECTED='auth       substack     system-auth'
+REPLACEMENT='auth       substack     password-auth'
+
+if sudo test -e "$BACKUP"; then
+  echo "Backup already exists; inspect it before proceeding."
   exit 1
 fi
-sudo cp -a /etc/pam.d/login /etc/pam.d/login.before-noctalia-fingerprint
-sudo sed -i \
+
+if ! sudo test -f "$PAM_FILE"; then
+  echo "PAM login file is missing; refusing to continue."
+  exit 1
+fi
+
+matches=$(sudo grep -Fxc -- "$EXPECTED" "$PAM_FILE" || true)
+if [[ "$matches" != "1" ]]; then
+  echo "Unexpected PAM configuration; no change was made."
+  sudo grep -nE '^(auth|account|password|session)' "$PAM_FILE" || true
+  exit 1
+fi
+
+if sudo grep -Fqx -- "$REPLACEMENT" "$PAM_FILE"; then
+  echo "Replacement rule already exists; inspect the file manually."
+  exit 1
+fi
+
+EXPECTED_FILE=$(mktemp)
+trap 'rm -f "$EXPECTED_FILE"' EXIT
+
+if ! sudo sed \
   's/^auth[[:space:]]\+substack[[:space:]]\+system-auth$/auth       substack     password-auth/' \
-  /etc/pam.d/login
-authselect check
-grep -nE '^(auth|account|password|session)' /etc/pam.d/login
+  "$PAM_FILE" > "$EXPECTED_FILE"; then
+  echo "Could not prepare the expected PAM file; no change was made."
+  exit 1
+fi
+
+sudo cp -a -- "$PAM_FILE" "$BACKUP"
+
+if ! sudo sed -i \
+  's/^auth[[:space:]]\+substack[[:space:]]\+system-auth$/auth       substack     password-auth/' \
+  "$PAM_FILE"; then
+  echo "PAM edit failed; restoring the backup."
+  sudo cp -a -- "$BACKUP" "$PAM_FILE"
+  exit 1
+fi
+
+if ! sudo cmp -s -- "$EXPECTED_FILE" "$PAM_FILE"; then
+  echo "PAM content verification failed; restoring the backup."
+  sudo cp -a -- "$BACKUP" "$PAM_FILE"
+  exit 1
+fi
+
+if ! authselect check; then
+  echo "authselect validation failed; restoring the backup."
+  sudo cp -a -- "$BACKUP" "$PAM_FILE"
+  exit 1
+fi
+
+echo "PAM configuration validated."
+sudo diff -u -- "$BACKUP" "$PAM_FILE" || true
+sudo grep -nE '^(auth|account|password|session)' "$PAM_FILE"
 ```
 
 Compare the file with its backup and confirm that the only difference is the
